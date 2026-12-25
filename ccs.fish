@@ -1,0 +1,32 @@
+# Installed by ccs's install.sh; `ccs update` overwrites it.
+set -l cmds shell manage allow port secret status update help
+set -l top "not __fish_seen_subcommand_from $cmds"
+set -l session "not __fish_seen_subcommand_from allow port secret status update help"
+
+complete -c ccs -f
+complete -c ccs -n $top -a shell -d 'Open bash in the sandbox'
+complete -c ccs -n $top -a manage -d 'Log in, change settings and plugins'
+complete -c ccs -n $top -a allow -d 'Allow a domain for this project'
+complete -c ccs -n $top -a port -d 'Open a host port for this project'
+complete -c ccs -n $top -a secret -d 'Manage secrets'
+complete -c ccs -n $top -a status -d 'Show what this folder can reach'
+complete -c ccs -n $top -a update -d 'Update ccs and the image'
+complete -c ccs -n $top -a help -d 'Show help'
+
+complete -c ccs -n $session -l allow -x -d 'Allow a domain for this run'
+complete -c ccs -n $session -l port -x -d 'Open a host port for this run'
+complete -c ccs -n $session -l skip-permissions -d 'Never ask for permission'
+complete -c ccs -n $session -l open-network -d 'Allow every public host'
+
+complete -c ccs -n '__fish_seen_subcommand_from allow port' -l global -d 'For every project'
+complete -c ccs -n '__fish_seen_subcommand_from allow port' -l remove -d 'Remove instead of add'
+complete -c ccs -n '__fish_seen_subcommand_from allow; and __fish_contains_opt remove' -a '(ccs _complete allow)'
+complete -c ccs -n '__fish_seen_subcommand_from port; and __fish_contains_opt remove' -a '(ccs _complete port)'
+
+complete -c ccs -n '__fish_seen_subcommand_from secret; and not __fish_seen_subcommand_from set list rm' -a set -d 'Save a secret'
+complete -c ccs -n '__fish_seen_subcommand_from secret; and not __fish_seen_subcommand_from set list rm' -a list -d 'List secret names'
+complete -c ccs -n '__fish_seen_subcommand_from secret; and not __fish_seen_subcommand_from set list rm' -a rm -d 'Delete a secret'
+complete -c ccs -n '__fish_seen_subcommand_from secret; and __fish_seen_subcommand_from rm' -a '(ccs _complete secret)'
+complete -c ccs -n '__fish_seen_subcommand_from secret; and __fish_seen_subcommand_from set rm' -l project -d 'Only this project'
+
+complete -c ccs -n '__fish_seen_subcommand_from update' -l full -d 'Also refresh Debian packages'
