@@ -9,6 +9,8 @@ you allow.
 Needs Linux, rootless Podman and `git`. Go is not needed.
 
 ```sh
+git clone https://github.com/jbigler/claude-sandbox.git ~/.local/src/claude-sandbox
+cd ~/.local/src/claude-sandbox
 ./install.sh         # compiles ccs in a container; installs ~/.local/bin/ccs and fish completions
 ccs manage           # first run builds the image; then log in and choose settings
 ./check.sh           # optional: test the real container (--full adds Ruby and Rust)
@@ -16,6 +18,12 @@ ccs manage           # first run builds the image; then log in and choose settin
 
 To log in, open the printed URL in your browser and paste the code back. Keep
 this folder: `ccs update` builds from it. If you move it, run `install.sh` again.
+
+To upgrade ccs itself, pull first; `ccs update` doesn't:
+
+```sh
+cd ~/.local/src/claude-sandbox && git pull && ccs update
+```
 
 ## Use
 
