@@ -27,8 +27,9 @@ type Config struct {
 
 // Project settings apply to that folder and everything below it.
 type Project struct {
-	Allow []string `json:"allow,omitempty" toml:"allow,omitempty"`
-	Ports []int    `json:"ports,omitempty" toml:"ports,omitempty"`
+	Packages []string `json:"packages,omitempty" toml:"packages,omitempty"`
+	Allow    []string `json:"allow,omitempty" toml:"allow,omitempty"`
+	Ports    []int    `json:"ports,omitempty" toml:"ports,omitempty"`
 }
 
 func home() string {
@@ -164,8 +165,8 @@ func migrateJSON() error {
 	return os.Rename(old, old+".bak")
 }
 
-// editConfig adds values to, or removes them from, one list: key is "allow" or
-// "ports", for the project at dir, or for every project if dir is "".
+// editConfig adds values to, or removes them from, one list: key is "allow",
+// "packages" or "ports", for the project at dir, or for every project if dir is "".
 func editConfig(dir, key string, values []any, remove bool) error {
 	unlock, err := lockConfig()
 	if err != nil {
@@ -181,15 +182,18 @@ func editConfig(dir, key string, values []any, remove bool) error {
 		if err != nil {
 			return err
 		}
-		allow, ports, table := &c.Allow, &c.Ports, []string(nil)
+		allow, packages, ports, table := &c.Allow, &c.Packages, &c.Ports, []string(nil)
 		if dir != "" {
 			k, p := c.project(dir)
-			allow, ports, table = &p.Allow, &p.Ports, []string{"projects", k}
+			allow, packages, ports, table = &p.Allow, &p.Packages, &p.Ports, []string{"projects", k}
 		}
 		var changed bool
-		if key == "allow" {
+		switch key {
+		case "allow":
 			changed = toggle(allow, v.(string), remove)
-		} else {
+		case "packages":
+			changed = toggle(packages, v.(string), remove)
+		default:
 			changed = toggle(ports, v.(int), remove)
 		}
 		if !changed {
@@ -213,7 +217,7 @@ func (c *Config) meaning() string {
 	d := *c
 	d.Projects = map[string]*Project{}
 	for k, p := range c.Projects {
-		if len(p.Allow)+len(p.Ports) > 0 {
+		if len(p.Allow)+len(p.Packages)+len(p.Ports) > 0 {
 			d.Projects[k] = p
 		}
 	}
@@ -253,6 +257,35 @@ func (c *Config) portsFor(dir string) []int {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+// packagesFor returns only the project packages: the global ones are in the
+// shared image.
+func (c *Config) packagesFor(dir string) []string {
+	var out []string
+	for _, p := range c.scope(dir) {
+		out = append(out, p.Packages...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// clearPackages empties the list of exactly dir, not those of its parents.
+func clearPackages(dir string) error {
+	c, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	_, p := c.project(dir)
+	slices.Sort(p.Packages)
+	var values []any
+	for _, v := range slices.Compact(p.Packages) {
+		values = append(values, v)
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return editConfig(dir, "packages", values, true)
 }
 
 // project returns the entry for exactly dir and its key, creating it if needed.

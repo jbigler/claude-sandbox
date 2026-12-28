@@ -370,7 +370,7 @@ func TestSessionArgs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return strings.Join(s.podmanArgs("/st", "/sock", "", []secret{{"T", "ccs.g.T", false}}, false, nil), " ")
+		return strings.Join(s.podmanArgs(image, "/st", "/sock", "", []secret{{"T", "ccs.g.T", false}}, false, nil), " ")
 	}
 	normal := line("-p", "hi", "--allow", "x")
 	for _, want := range []string{"--network none", "--cap-drop ALL", "-v /p/my app:/p/my app", ":/run/ccs:ro",
@@ -521,6 +521,53 @@ func TestEditLayouts(t *testing.T) {
 		}
 		if c, err := loadConfig(); err != nil || len(c.allowFor(h+"/app")) != n || c.Memory != before.Memory {
 			t.Errorf("%q changed: %v", after, err)
+		}
+	}
+}
+
+func TestProjectPackages(t *testing.T) {
+	h := setHome(t)
+	for dir, list := range map[string][]any{h + "/code": {"libpq-dev", "g++"}, h + "/code/app": {"gdal-bin", "g++"}} {
+		if err := editConfig(dir, "packages", list, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.packagesFor(h + "/code/app/sub")
+	if !slices.Equal(got, []string{"g++", "gdal-bin", "libpq-dev"}) {
+		t.Error(got)
+	}
+	if n := c.packagesFor(h + "/other"); len(n) != 0 {
+		t.Error("other folder:", n)
+	}
+	if n := c.packagesFor(""); len(n) != 0 {
+		t.Error("manage:", n)
+	}
+	for range 2 { // clearing an empty list is fine
+		if err := clearPackages(h + "/code/app"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c, _ := loadConfig(); !slices.Equal(c.packagesFor(h+"/code/app"), []string{"g++", "libpq-dev"}) {
+		t.Error("clear must leave only the parent's:", c.packagesFor(h+"/code/app"))
+	}
+	if img, err := projectImage("id", nil); img != image || err != nil {
+		t.Error(img, err)
+	}
+	if projectTag("a", got) == projectTag("b", got) || projectTag("a", got) == projectTag("a", got[1:]) {
+		t.Error("tag must depend on the shared image and the packages")
+	}
+	for _, p := range []string{"libpq-dev", "g++", "libc6:arm64", "jq=1.7.1-3+b1"} {
+		if err := checkPackage(p); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, p := range []string{"", "-y", "jq-", "a b", "x;id", "$(id)", "a\nRUN"} {
+		if checkPackage(p) == nil {
+			t.Errorf("accepted %q", p)
 		}
 	}
 }

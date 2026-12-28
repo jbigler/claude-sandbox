@@ -1,13 +1,14 @@
 # Installed by ccs's install.sh; `ccs update` overwrites it.
-set -l cmds shell manage allow port secret status update help
+set -l cmds shell manage allow port package secret status update help
 set -l top "not __fish_seen_subcommand_from $cmds"
-set -l session "not __fish_seen_subcommand_from allow port secret status update help"
+set -l session "not __fish_seen_subcommand_from allow port package secret status update help"
 
 complete -c ccs -f
 complete -c ccs -n $top -a shell -d 'Open bash in the sandbox'
 complete -c ccs -n $top -a manage -d 'Log in, change settings and plugins'
 complete -c ccs -n $top -a allow -d 'Allow a domain for this project'
 complete -c ccs -n $top -a port -d 'Open a host port for this project'
+complete -c ccs -n $top -a package -d 'Add Debian packages for this project'
 complete -c ccs -n $top -a secret -d 'Manage secrets'
 complete -c ccs -n $top -a status -d 'Show what this folder can reach'
 complete -c ccs -n $top -a update -d 'Update ccs and the image'
@@ -28,5 +29,8 @@ complete -c ccs -n '__fish_seen_subcommand_from secret; and not __fish_seen_subc
 complete -c ccs -n '__fish_seen_subcommand_from secret; and not __fish_seen_subcommand_from set list rm' -a rm -d 'Delete a secret'
 complete -c ccs -n '__fish_seen_subcommand_from secret; and __fish_seen_subcommand_from rm' -a '(ccs _complete secret)'
 complete -c ccs -n '__fish_seen_subcommand_from secret; and __fish_seen_subcommand_from set rm' -l project -d 'Only this project'
+
+complete -c ccs -n '__fish_seen_subcommand_from package; and not __fish_seen_subcommand_from add clear' -a add -d 'Add Debian packages'
+complete -c ccs -n '__fish_seen_subcommand_from package; and not __fish_seen_subcommand_from add clear' -a clear -d 'Remove all of them'
 
 complete -c ccs -n '__fish_seen_subcommand_from update' -l full -d 'Also refresh Debian packages'

@@ -107,7 +107,7 @@ func prepareState(state string) error {
 
 var nameRe = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
-func (s *session) podmanArgs(state, sockets, memory string, secrets []secret, tty bool, env []string) []string {
+func (s *session) podmanArgs(img, state, sockets, memory string, secrets []secret, tty bool, env []string) []string {
 	name, work := "manage", "/workspace"
 	if s.dir != "" {
 		name, work = nameRe.ReplaceAllString(filepath.Base(s.dir), "-"), s.dir
@@ -153,7 +153,7 @@ func (s *session) podmanArgs(state, sockets, memory string, secrets []secret, tt
 	for _, x := range secrets {
 		a = append(a, "--secret", x.id+",type=env,target="+x.env)
 	}
-	a = append(a, image)
+	a = append(a, img)
 	if s.shell {
 		a = append(a, "bash")
 	} else {
@@ -263,14 +263,19 @@ func (s *session) run() (code int, err error) {
 		return 1, err
 	}
 
-	_, version := imageInfo()
+	base, version := imageInfo()
 	if version == "" {
 		fmt.Fprintln(os.Stderr, "ccs: first run, building the image (several minutes)")
 		if err := buildImage(cfg, false); err != nil {
 			return 1, err
 		}
+		base, _ = imageInfo()
 	} else {
 		noticeUpdate(version)
+	}
+	img, err := projectImage(base, cfg.packagesFor(s.dir))
+	if err != nil {
+		return 1, err
 	}
 	state := stateDir()
 	if err := prepareState(state); err != nil {
@@ -309,7 +314,7 @@ func (s *session) run() (code int, err error) {
 	if s.dir != "" && !s.shell && !loggedIn(state, secrets) {
 		fmt.Fprintln(os.Stderr, "ccs: not logged in yet; `ccs manage` is the best place for that and for settings")
 	}
-	cmd := podman(s.podmanArgs(state, sockets, cfg.Memory, secrets,
+	cmd := podman(s.podmanArgs(img, state, sockets, cfg.Memory, secrets,
 		isTTY(os.Stdin) && isTTY(os.Stdout), env)...)
 	if err := cmd.Start(); err != nil {
 		return 1, err

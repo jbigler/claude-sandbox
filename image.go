@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -152,10 +153,76 @@ func buildImage(cfg *Config, full bool) error {
 	}
 	saveLatest(claude)
 	if id, _ := imageInfo(); old != "" && old != id {
+		// Project images are built on the old one and would keep it alive.
+		out, _ := exec.Command("podman", "images", "-q", "--filter", "label=ccs.project").Output()
+		for _, p := range strings.Fields(string(out)) {
+			exec.Command("podman", "rmi", p).Run()
+		}
 		// Fails harmlessly while a session still uses it.
 		exec.Command("podman", "rmi", old).Run()
 	}
 	return nil
+}
+
+// packageRe is a Debian package name, optionally with :arch and =version. A
+// trailing "-" is refused because it tells apt to remove the package.
+var packageRe = regexp.MustCompile(`^[a-z0-9][a-z0-9+.-]*[a-z0-9+](:[a-z0-9-]+)?(=[A-Za-z0-9.+:~-]+)?$`)
+
+func checkPackage(p string) error {
+	if !packageRe.MatchString(p) {
+		return fmt.Errorf("bad package name %q", p)
+	}
+	return nil
+}
+
+// projectTag changes with the shared image, so `ccs update` leads to a rebuild.
+func projectTag(base string, packages []string) string {
+	sum := sha256.Sum256([]byte(base + " " + strings.Join(packages, " ")))
+	return fmt.Sprintf("localhost/ccs-project:%x", sum[:8])
+}
+
+// projectImage returns the image with packages added to the shared image, whose
+// id is base. It builds that image if it doesn't exist yet.
+func projectImage(base string, packages []string) (string, error) {
+	if len(packages) == 0 {
+		return image, nil
+	}
+	for _, p := range packages {
+		if err := checkPackage(p); err != nil {
+			return "", fmt.Errorf("%s: %w", configFile(), err)
+		}
+	}
+	tag := projectTag(base, packages)
+	if exec.Command("podman", "image", "exists", tag).Run() == nil {
+		return tag, nil
+	}
+	list := strings.Join(packages, " ")
+	fmt.Fprintf(os.Stderr, "ccs: building this project's image with: %s\n", list)
+	dir, err := os.MkdirTemp("", "ccs-build-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	// The shared image sets the session's proxy, which isn't there in a build.
+	// shortcut: this also drops a proxy the host needs, pass it on if anyone has one
+	text := fmt.Sprintf(`FROM %s
+USER root
+RUN unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends %s \
+ && rm -rf /var/lib/apt/lists/*
+USER claude
+LABEL ccs.project=1
+`, base, list)
+	if err := os.WriteFile(filepath.Join(dir, "Containerfile"), []byte(text), 0o600); err != nil {
+		return "", err
+	}
+	c := podman("build", "-t", tag, dir)
+	c.Stdin, c.Stdout = nil, os.Stderr // stdin and stdout belong to `ccs -p`
+	if err := c.Run(); err != nil {
+		return "", fmt.Errorf("building the project image failed; check \"packages\" in %s: %w", configFile(), err)
+	}
+	return tag, nil
 }
 
 // update rebuilds ccs itself, then lets the new binary rebuild the image.

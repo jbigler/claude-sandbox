@@ -67,6 +67,18 @@ WebSearch works anywhere, because it runs on Anthropic's servers. WebFetch only
 reaches allowed domains. claude.ai connectors (Gmail, Drive, …) are off: to use
 them, `ccs allow --global mcp-proxy.anthropic.com`.
 
+### Debian packages
+
+```sh
+ccs package add libpq-dev postgresql-client   # this folder and below
+ccs package clear                             # remove all of this folder's
+```
+
+The next session installs them into an image for this project, so that start is
+slower and needs a network connection. So is the first one after `ccs update`.
+To remove a single package, or to add one for every project, edit
+[the config](#files).
+
 ### MCP servers and other services on this machine
 
 ```sh
@@ -128,19 +140,21 @@ project can't plant code that runs in the others. Plugins can write to
 
 ```toml
 memory = "8g"
-packages = ["libpq-dev"]
+packages = ["shellcheck"]   # every project
 signing_key = "~/.ssh/claude_signing"
 allow = ["example.com"]     # every project
 
 [projects."~/code/my-app"]  # this folder and below
 allow = ["api.stripe.com"]
 ports = [8000]
+packages = ["libpq-dev"]
 ```
 
-Edit it freely: `ccs allow` and `ccs port` change only their own entry and keep
+Edit it freely: `ccs allow`, `ccs port` and `ccs package` change only their own entry and keep
 your comments. Removing an entry also removes the comment on its line.
 
-- `packages`: extra Debian packages; run `ccs update` after a change.
+- `packages`: extra Debian packages. After changing the list for every project,
+  run `ccs update`; a project's own list applies from the next session.
 - `signing_key`: signs Claude's commits. Make one with `ssh-keygen -t ed25519`
   and add it to GitHub as a *signing* key. Only an agent socket enters the
   sandbox, never the key.

@@ -22,6 +22,8 @@ const usage = `Usage:
 
   ccs allow [--global] [--remove] DOMAIN...   example.com, *.example.com, host:port
   ccs port  [--global] [--remove] PORT...     open a port on this machine (next session)
+  ccs package add PACKAGE...     Debian packages for this project (next session)
+  ccs package clear              remove all of this project's packages
   ccs secret set|rm NAME [--project]          environment secret, in Podman
   ccs secret list
   ccs status                     what this folder can reach
@@ -192,6 +194,31 @@ func allowOrPort(cmd string, args []string) {
 	fmt.Printf("%s %s %s%s\n", strings.Join(pos, ", "), verb, where, note)
 }
 
+func packageCmd(args []string) {
+	pos, _ := options(args)
+	dir := cwd()
+	if len(pos) == 1 && pos[0] == "clear" {
+		check(clearPackages(dir))
+		fmt.Printf("packages cleared for %s (from the next session)\n", contract(dir))
+		if c, err := loadConfig(); err == nil && len(c.packagesFor(dir)) > 0 {
+			fmt.Println("still set by a parent folder:", strings.Join(c.packagesFor(dir), ", "))
+		}
+		return
+	}
+	if len(pos) < 2 || pos[0] != "add" {
+		die("usage: ccs package add PACKAGE..., or ccs package clear")
+	}
+	check(checkDir(dir))
+	names := strings.Fields(strings.Join(pos[1:], " ")) // "a b" works like a b
+	var values []any
+	for _, p := range names {
+		check(checkPackage(p))
+		values = append(values, p)
+	}
+	check(editConfig(dir, "packages", values, false))
+	fmt.Printf("%s added for %s (installed when the next session starts)\n", strings.Join(names, ", "), contract(dir))
+}
+
 func secretCmd(args []string) {
 	pos, on := options(args, "--project")
 	if len(pos) == 0 {
@@ -257,6 +284,10 @@ func status() {
 	printEntries(reach.domains)
 	fmt.Println("\nHost ports:")
 	printEntries(reach.ports)
+	fmt.Println("\nProject packages:")
+	for _, p := range c.packagesFor(dir) {
+		printEntries([]entry{{p, checkPackage(p)}})
+	}
 	fmt.Println("\nSecrets:")
 	all, err := podmanSecrets()
 	check(err)
@@ -309,6 +340,8 @@ func main() {
 		fmt.Print(usage)
 	case "allow", "port":
 		allowOrPort(cmd, args[1:])
+	case "package":
+		packageCmd(args[1:])
 	case "secret":
 		secretCmd(args[1:])
 	case "status":
