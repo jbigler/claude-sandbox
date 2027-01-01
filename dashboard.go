@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"html/template"
 	"net"
@@ -19,7 +20,7 @@ import (
 var logRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-(ok|failed|running)\.log$`)
 
 type dashboard struct {
-	dir   string   // has NAME/work, NAME/requests and NAME/schedule
+	dir   string   // has NAME/work, /requests, /paused and /schedule
 	hosts []string // allowed Host names besides the loopback ones
 	page  *template.Template
 }
@@ -50,16 +51,13 @@ func (d *dashboard) managers(now time.Time) (out []managerView) {
 		m.Tasks, _ = readIn(work, "tasks.md")
 		m.Activities, _ = readIn(work, "activities.md")
 		m.Notes, _ = readIn(work, "notes.md")
-		if text, err := readIn(work, "schedule.toml"); err == nil {
-			if _, err := parseSchedule(text); err != nil {
-				m.Error = "schedule.toml has an error, so the last good schedule stays in use: " + err.Error()
-			}
-		}
-		accepted, _ := readIn(filepath.Join(d.dir, m.Name, "schedule"), "schedule.toml")
+		schedule := filepath.Join(d.dir, m.Name, "schedule")
+		m.Error, _ = readIn(schedule, rejectedFile)
+		accepted, _ := readIn(schedule, "schedule.toml")
 		jobs, _ := parseSchedule(accepted) // checked by the gate
 		for _, j := range jobs {
 			v := jobView{job: j, Next: j.sched.Next(now).Format("Mon 2 Jan 15:04")}
-			_, err := os.Lstat(filepath.Join(d.dir, m.Name, "requests", j.Name+".paused"))
+			_, err := os.Lstat(filepath.Join(d.dir, m.Name, "paused", j.Name))
 			v.Paused = err == nil
 			v.Runs = runs(work, j.Name)
 			m.Jobs = append(m.Jobs, v)
@@ -128,15 +126,15 @@ func (d *dashboard) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		file := filepath.Join(d.dir, m, "requests", j)
+		paused := filepath.Join(d.dir, m, "paused", j)
 		var err error
 		switch r.PathValue("action") {
 		case "run":
-			err = touch(file + ".run")
+			err = touch(filepath.Join(d.dir, m, "requests", j))
 		case "pause":
-			err = touch(file + ".paused")
+			err = touch(paused)
 		case "resume":
-			if err = os.Remove(file + ".paused"); os.IsNotExist(err) {
+			if err = os.Remove(paused); os.IsNotExist(err) {
 				err = nil
 			}
 		default:
@@ -185,6 +183,76 @@ func touch(file string) error {
 
 func newDashboard(dir string, hosts []string) *dashboard {
 	return &dashboard{dir, hosts, template.Must(template.ParseFS(templates, "templates/dashboard.html"))}
+}
+
+// On the host: the dashboard's own quadlet.
+
+// refreshDashboard rewrites the dashboard's unit, because it mounts each
+// manager separately. With create false it only updates an existing one.
+func refreshDashboard(create bool) error {
+	file := quadletFile("ccs-dashboard")
+	old, err := os.ReadFile(file)
+	if err != nil && !create {
+		return nil
+	}
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	opts := append(commonOptions("256m"),
+		option{quadlet: fmt.Sprintf("PublishPort=127.0.0.1:%d:%d", dashboardPort, dashboardPort)},
+		option{quadlet: "Environment=CCS_DASHBOARD_HOSTS=" + strings.Join(cfg.DashboardHosts, ",")})
+	for _, m := range managers() {
+		// A one-off run in ~/managers/x could write a manager.toml there. Only
+		// you can have made a quadlet.
+		if _, err := os.Stat(quadletFile(m.container())); err != nil {
+			continue
+		}
+		at := "/managers/" + string(m)
+		opts = append(opts, volume(m.path("work"), at+"/work:ro"), volume(m.path("requests"), at+"/requests"), volume(m.path("paused"), at+"/paused"),
+			volume(m.path("gate", "accepted"), at+"/schedule:ro"))
+	}
+	text := quadlet("ccs-dashboard", "ccs dashboard", "", "dashboard", opts)
+	if text == string(old) && !create {
+		return nil
+	}
+	if err := writeUnit(file, text); err != nil {
+		return err
+	}
+	if err := systemctl("daemon-reload"); err != nil {
+		return err
+	}
+	return systemctl("restart", "ccs-dashboard")
+}
+
+func dashboardCmd(args []string) error {
+	switch {
+	case len(args) == 0:
+		if len(managers()) == 0 {
+			return errors.New("no managers yet; make one first: ccs manager create NAME")
+		}
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		for _, h := range cfg.DashboardHosts {
+			if !validHost(h) {
+				return fmt.Errorf("bad dashboard_hosts entry %q", h)
+			}
+		}
+		if err := ensureManagerImage(); err != nil {
+			return err
+		}
+		if err := refreshDashboard(true); err != nil {
+			return err
+		}
+		fmt.Printf("http://127.0.0.1:%d\nFrom another computer: ssh -L %[1]d:127.0.0.1:%[1]d THIS-HOST, then open the same address there.\n", dashboardPort)
+		return nil
+	case len(args) == 1 && args[0] == "stop":
+		err := systemctl("stop", "ccs-dashboard")
+		return errors.Join(err, os.Remove(quadletFile("ccs-dashboard")), systemctl("daemon-reload"))
+	}
+	return errors.New("usage: ccs manager dashboard [stop]")
 }
 
 func dashboardMain() error {

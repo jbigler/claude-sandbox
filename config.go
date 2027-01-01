@@ -42,16 +42,16 @@ func home() string {
 	return h
 }
 
-func xdg(env, fallback string) string {
+func xdg(env, fallback, name string) string {
 	if d := os.Getenv(env); filepath.IsAbs(d) {
-		return filepath.Join(d, "ccs")
+		return filepath.Join(d, name)
 	}
-	return filepath.Join(home(), fallback, "ccs")
+	return filepath.Join(home(), fallback, name)
 }
 
-func configDir() string  { return xdg("XDG_CONFIG_HOME", ".config") }
-func stateDir() string   { return xdg("XDG_DATA_HOME", ".local/share") }
-func cacheDir() string   { return xdg("XDG_CACHE_HOME", ".cache") }
+func configDir() string  { return xdg("XDG_CONFIG_HOME", ".config", "ccs") }
+func stateDir() string   { return xdg("XDG_DATA_HOME", ".local/share", "ccs") }
+func cacheDir() string   { return xdg("XDG_CACHE_HOME", ".cache", "ccs") }
 func configFile() string { return filepath.Join(configDir(), "config.toml") }
 
 func expand(p string) string {

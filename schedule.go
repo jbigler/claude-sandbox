@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/robfig/cron/v3"
@@ -22,6 +22,20 @@ type job struct {
 	Send   bool   `toml:"send"`  // send Claude's answer to the user
 
 	sched cron.Schedule
+}
+
+// key changes when the job's next run has to be worked out again.
+func (j job) key() string { return j.Name + " " + j.Cron }
+
+const summaryPrompt = "Write the user's morning summary in at most 12 short lines: what was finished since yesterday, open pull requests, tasks that are blocked or need a decision, and activities due today. Say so if there is nothing."
+
+// summaryJob is the job for `summary` in manager.toml, as schedule.toml text.
+func summaryJob(at string) string {
+	t, err := time.Parse("15:04", at)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("\n[[job]] # from manager.toml\nname = \"summary\"\ncron = \"%d %d * * *\"\nprompt = %q\nsend = true\n", t.Minute(), t.Hour(), summaryPrompt)
 }
 
 func parseSchedule(text string) ([]job, error) {
@@ -74,13 +88,23 @@ func scheduleChanges(a, b []job) string {
 		if ok && was == now {
 			continue
 		}
-		verb := "Changed"
-		if !ok {
-			verb = "New"
-		}
-		text := fmt.Sprintf("%s job %q (%s): %s", verb, j.Name, j.Cron, j.Prompt)
+		text := fmt.Sprintf("New job %q (%s): %s", j.Name, j.Cron, j.Prompt)
 		if j.Check != "" {
 			text += "\nRuns this command first: " + j.Check
+		}
+		if !j.Send {
+			text += "\nIt doesn't send you its answer."
+		}
+		if ok {
+			text = fmt.Sprintf("Changed job %q", j.Name)
+			for _, f := range []struct{ name, was, now string }{
+				{"cron", was.Cron, j.Cron}, {"check", was.Check, j.Check}, {"prompt", was.Prompt, j.Prompt},
+				{"send", fmt.Sprint(was.Send), fmt.Sprint(j.Send)},
+			} {
+				if f.was != f.now {
+					text += fmt.Sprintf("\n%s was: %s\n%s is now: %s", f.name, f.was, f.name, f.now)
+				}
+			}
 		}
 		out = append(out, text)
 	}
@@ -90,27 +114,4 @@ func scheduleChanges(a, b []job) string {
 		}
 	}
 	return strings.Join(out, "\n\n")
-}
-
-// syncSet is a set of names that two goroutines share.
-type syncSet struct {
-	mu sync.Mutex
-	m  map[string]bool
-}
-
-func (s *syncSet) add(k string) (added bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.m == nil {
-		s.m = map[string]bool{}
-	}
-	added = !s.m[k]
-	s.m[k] = true
-	return
-}
-
-func (s *syncSet) remove(k string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.m, k)
 }

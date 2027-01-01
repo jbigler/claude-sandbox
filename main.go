@@ -20,7 +20,7 @@ const usage = `Usage:
   ccs [flags] shell [args...]    bash in the same sandbox
   ccs [flags] setup [args...]    log in, change settings and plugins (no project mounted)
 
-  ccs manager help               assistants that run all the time
+  ccs manager help               named Claudes that run all the time
 
   ccs allow [--global] [--remove] DOMAIN...   example.com, *.example.com, host:port
   ccs port  [--global] [--remove] PORT...     open a port on this machine (next session)
@@ -368,6 +368,11 @@ func main() {
 		check(supervise())
 	case "_live":
 		check(live(slices.Contains(args, "--once")))
+	case "_worker":
+		if err := workerHook(strings.Join(args[1:], " "), os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2) // tells Claude Code to refuse
+		}
 	case "_dashboard":
 		check(dashboardMain())
 	case "_image":

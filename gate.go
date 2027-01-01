@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,9 +24,9 @@ import (
 type gateRules struct {
 	file string
 
-	mu     sync.Mutex
-	cfg    managerConfig
-	broken string
+	mu      sync.Mutex
+	cfg     managerConfig
+	lastErr string
 }
 
 func (g *gateRules) config() managerConfig {
@@ -31,9 +34,9 @@ func (g *gateRules) config() managerConfig {
 	defer g.mu.Unlock()
 	c, err := loadManagerConfig(g.file)
 	if err == nil {
-		g.cfg, g.broken = *c, ""
-	} else if err.Error() != g.broken {
-		g.broken = err.Error()
+		g.cfg, g.lastErr = *c, ""
+	} else if err.Error() != g.lastErr {
+		g.lastErr = err.Error()
 		fmt.Fprintln(os.Stderr, "ccs: keeping the last good settings:", err)
 	}
 	return g.cfg
@@ -50,13 +53,31 @@ func (g *gateRules) rules() []rule {
 }
 
 type gate struct {
-	rules  *gateRules
-	work   string // has schedule.toml, written by Claude
-	state  string // only the gate can write here
-	outbox string
-	send   func(string) (rest string, err error)
-	failed string
-	broken string // the schedule last reported as broken
+	rules    *gateRules
+	work     string // has schedule.toml and checks/, written by Claude
+	state    string // only the gate can write here
+	outbox   string
+	send     func(string) (rest string, err error)
+	lastErr  string
+	rejected string // the schedule last reported as broken
+}
+
+// rejectedFile has the reason while a schedule isn't accepted.
+const rejectedFile = "rejected"
+
+// tell queues a message of the gate's own, which Claude can't change.
+func (g *gate) tell(text string) error { return queueMessage(filepath.Join(g.state, "queue"), text) }
+
+// accept replaces one file that the manager runs.
+func (g *gate) accept(name, text string, mode os.FileMode) error {
+	file := filepath.Join(g.state, "accepted", name)
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(file+".new", []byte(text), mode); err != nil {
+		return err
+	}
+	return os.Rename(file+".new", file)
 }
 
 // watchSchedule reports every change to the schedule and then accepts it. The
@@ -67,42 +88,101 @@ func (g *gate) watchSchedule() error {
 	if err != nil {
 		text = "" // deleted, or not a file
 	}
-	file := filepath.Join(g.state, "accepted", "schedule.toml")
-	old, err := os.ReadFile(file)
+	text += summaryJob(g.rules.config().Summary)
+	old, err := os.ReadFile(filepath.Join(g.state, "accepted", "schedule.toml"))
 	first := errors.Is(err, fs.ErrNotExist)
 	if err != nil && !first {
 		return err
 	}
-	if !first && text == string(old) {
-		g.broken = ""
-		return nil
-	}
+	reason := filepath.Join(g.state, "accepted", rejectedFile)
 	after, err := parseSchedule(text)
 	if err != nil {
-		if text == g.broken {
+		if text == g.rejected {
 			return nil
 		}
-		g.broken = text
-		return queueMessage(filepath.Join(g.state, "queue"), "schedule.toml has an error, so the last good schedule stays in use: "+err.Error())
+		g.rejected = text
+		msg := "schedule.toml has an error, so the last good schedule stays in use: " + err.Error()
+		return errors.Join(g.tell(msg), os.WriteFile(reason, []byte(msg), 0o600))
 	}
-	g.broken = ""
-	tell := ""
+	g.rejected = ""
+	os.Remove(reason)
+	if text == string(old) && !first {
+		return nil
+	}
 	if !first {
 		before, err := parseSchedule(string(old))
 		if err != nil {
 			return err
 		}
-		tell = scheduleChanges(before, after)
+		if msg := scheduleChanges(before, after); msg != "" {
+			if err := g.tell(msg); err != nil {
+				return err
+			}
+		}
 	}
-	if tell != "" {
-		if err := queueMessage(filepath.Join(g.state, "queue"), tell); err != nil {
+	return g.accept("schedule.toml", text, 0o600)
+}
+
+var scriptRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,60}$`)
+
+const maxScript = 64 << 10
+
+// watchScripts does the same for the scripts in checks/, which jobs run.
+func (g *gate) watchScripts() error {
+	list, err := os.ReadDir(filepath.Join(g.state, "accepted", "checks"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	names := map[string]bool{}
+	for _, e := range list {
+		names[e.Name()] = true
+	}
+	if r, err := os.OpenRoot(g.work); err == nil {
+		defer r.Close()
+		if f, err := r.OpenFile("checks", os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			defer f.Close()
+			found, _ := f.Readdirnames(100) // shortcut: 100 scripts, raise it if you ever need more
+			for _, n := range found {
+				names[n] = true
+			}
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		if !scriptRe.MatchString(n) || strings.HasSuffix(n, ".new") {
+			continue
+		}
+		name := filepath.Join("checks", n)
+		file := filepath.Join(g.state, "accepted", name)
+		old, oldErr := os.ReadFile(file)
+		text, err := readIn(g.work, name)
+		if err != nil {
+			if oldErr == nil {
+				if err := errors.Join(g.tell("Removed script "+name), os.Remove(file)); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if oldErr == nil && text == string(old) || len(text) > maxScript {
+			continue
+		}
+		msg := "New script " + name
+		if oldErr == nil {
+			msg = "Changed script " + name
+		}
+		shown := text
+		if len(text) > 3000 {
+			shown = text[:3000]
+			msg += fmt.Sprintf(" (the first 3000 of %d bytes)", len(text))
+		}
+		if err := g.tell(msg + ":\n" + shown); err != nil {
+			return err
+		}
+		if err := g.accept(name, text, 0o700); err != nil {
 			return err
 		}
 	}
-	if err := os.WriteFile(file+".new", []byte(text), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(file+".new", file)
+	return nil
 }
 
 // readIn reads a small regular file that Claude may have replaced with a link
@@ -125,47 +205,83 @@ func readIn(dir, name string) (string, error) {
 	return string(b), err
 }
 
-// deliver sends waiting messages, oldest first. One that can't be sent stays.
+// release is when a message from the time made may be sent: at once, or after
+// quiet hours and the morning summary's time.
+func release(c managerConfig, made time.Time) time.Time {
+	quiet, _ := inQuiet(c.Quiet, made)
+	if !quiet {
+		return made
+	}
+	next := func(from time.Time, clock string) time.Time {
+		t, err := time.Parse("15:04", clock)
+		if err != nil {
+			return from
+		}
+		n := time.Date(from.Year(), from.Month(), from.Day(), t.Hour(), t.Minute(), 0, 0, from.Location())
+		if n.Before(from) {
+			n = n.AddDate(0, 0, 1)
+		}
+		return n
+	}
+	_, to, _ := strings.Cut(c.Quiet, "-")
+	end := next(made, to)
+	summary := next(end, c.Summary)
+	if early, _ := inQuiet(c.Quiet, summary); early {
+		return end
+	}
+	return summary
+}
+
+// deliver sends what is waiting as one message, oldest first and at most five
+// at a time. What can't be sent stays.
 func (g *gate) deliver(now time.Time) error {
-	if quiet, _ := inQuiet(g.rules.config().Quiet, now); quiet {
+	cfg := g.rules.config()
+	if quiet, _ := inQuiet(cfg.Quiet, now); quiet {
 		return nil
 	}
-	sent := 0
+	var files, texts []string
 	for _, dir := range []string{filepath.Join(g.state, "queue"), g.outbox} {
 		list, err := os.ReadDir(dir) // sorted by name, which is the time
 		if err != nil {
 			return err
 		}
 		for _, e := range list {
-			if strings.HasPrefix(e.Name(), ".") {
-				continue // still being written
+			if strings.HasPrefix(e.Name(), ".") || len(files) == 5 {
+				continue // still being written, or for the next round
 			}
-			if sent == 5 { // per round, so a loop can't flood you
-				return nil
+			st, err := e.Info()
+			if err != nil {
+				continue
 			}
-			file := filepath.Join(dir, e.Name())
+			// Claude can set a file's time: one in the future counts as new.
+			if made := st.ModTime(); made.Before(now) && now.Before(release(cfg, made)) {
+				continue
+			}
+			files = append(files, filepath.Join(dir, e.Name()))
 			text, err := readIn(dir, e.Name())
 			text = strings.TrimSpace(strings.ToValidUTF8(text, "?")) // as it is sent
 			if err == nil && text != "" {
-				rest, err := g.send(text)
-				if err != nil && rest == text {
-					return err
-				}
-				if err != nil { // the first part arrived: keep only the rest
-					// In the gate's own queue, because Claude can put links in the outbox.
-					if err := queueMessage(filepath.Join(g.state, "queue"), rest); err != nil {
-						return err
-					}
-					return errors.Join(err, os.RemoveAll(file))
-				}
-				sent++
+				texts = append(texts, text)
 			}
-			if err := os.RemoveAll(file); err != nil {
+		}
+	}
+	var sendErr error
+	if all := strings.Join(texts, "\n\n"); all != "" {
+		var rest string
+		rest, sendErr = g.send(all)
+		if sendErr != nil && rest == all {
+			return sendErr
+		}
+		if sendErr != nil { // the first part arrived: keep only the rest
+			if err := g.tell(rest); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	for _, f := range files {
+		sendErr = errors.Join(sendErr, os.RemoveAll(f))
+	}
+	return sendErr
 }
 
 // sender returns how to reach you, from telegram.json and the gate's secrets.
@@ -205,9 +321,9 @@ func gateMain() error {
 	}
 	g := &gate{rules: rules, work: workMount, state: gateMount, outbox: outboxMount, send: sender(configMount)}
 	for ; ; time.Sleep(5 * time.Second) {
-		for _, err := range []error{g.watchSchedule(), g.deliver(time.Now())} {
-			if err != nil && err.Error() != g.failed {
-				g.failed = err.Error()
+		for _, err := range []error{g.watchScripts(), g.watchSchedule(), g.deliver(time.Now())} {
+			if err != nil && err.Error() != g.lastErr {
+				g.lastErr = err.Error()
 				fmt.Fprintln(os.Stderr, "ccs:", err)
 			}
 		}

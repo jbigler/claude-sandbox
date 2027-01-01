@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -131,6 +133,47 @@ func sendSlack(hook, text string) (rest string, err error) {
 		}
 		return nil
 	})
+}
+
+// pairTelegram finds out who may use the bot: whoever sends it a code that is
+// shown only on this terminal.
+func (m manager) pairTelegram() error {
+	file := m.path("config", "telegram.json")
+	if _, err := os.Stat(file); err == nil {
+		return nil
+	}
+	fmt.Println("In Telegram, send /newbot to @BotFather. It gives you a token.")
+	token, err := readSecret("TELEGRAM_BOT_TOKEN")
+	if err != nil {
+		return err
+	}
+	var me struct{ Username string }
+	if err := telegramCall(string(token), "getMe", nil, &me); err != nil {
+		return err
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(900000))
+	if err != nil {
+		return err
+	}
+	code := fmt.Sprint(100000 + n.Int64())
+	fmt.Printf("Now send %s to @%s in Telegram (waiting up to 10 minutes)\n", code, me.Username)
+	id, err := waitForCode(string(token), code, time.Now().Add(10*time.Minute))
+	if err != nil {
+		return err
+	}
+	if err := saveSecret(m.prefix()+"TELEGRAM_BOT_TOKEN", token); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(map[string]any{"dmPolicy": "allowlist", "allowFrom": []string{fmt.Sprint(id)}}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(file, b, 0o600); err != nil {
+		return err
+	}
+	fmt.Println("paired")
+	_, err = sendTelegram(string(token), fmt.Sprint(id), "Paired with the ccs manager "+string(m)+".")
+	return err
 }
 
 // queueMessage leaves a message for the gate. The rename makes it complete

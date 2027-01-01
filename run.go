@@ -47,7 +47,7 @@ func sharedPaths() []string {
 }
 
 type session struct {
-	dir         string // project, "" for manage
+	dir         string // project, "" for setup
 	shell, skip bool
 	open        bool
 	allow       []string
@@ -71,7 +71,10 @@ func checkDir(dir string) error {
 		return fmt.Errorf("refusing to open %s; go to a project folder", dir)
 	}
 	exe, _ := os.Executable()
-	for _, p := range []string{stateDir(), configDir(), managersDir(), filepath.Dir(exe), filepath.Join(home(), ".local/share/containers")} {
+	if dir == real(managersDir()) {
+		return fmt.Errorf("refusing to open %s; go to a project folder", dir)
+	}
+	for _, p := range append(managerFolders(), stateDir(), configDir(), filepath.Dir(exe), filepath.Join(home(), ".local/share/containers")) {
 		if p = real(p); within(p, dir) || within(dir, p) {
 			return fmt.Errorf("refusing to open %s: it overlaps %s, which the sandbox must not change", dir, p)
 		}
@@ -83,7 +86,7 @@ func prepareState(state string) error {
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		return err
 	}
-	// Podman follows a symlink on the host, so one left by a manage session
+	// Podman follows a symlink on the host, so one left by a setup session
 	// could mount any host path into the next session.
 	notLink := func(p string) error {
 		if st, err := os.Lstat(p); err == nil && st.Mode()&os.ModeSymlink != 0 {
@@ -118,7 +121,7 @@ func prepareState(state string) error {
 var nameRe = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 func (s *session) podmanArgs(img, state, sockets, memory string, secrets []secret, tty bool, env []string) []string {
-	name, work := "manage", "/workspace"
+	name, work := "setup", "/workspace"
 	if s.dir != "" {
 		name, work = nameRe.ReplaceAllString(filepath.Base(s.dir), "-"), s.dir
 	}

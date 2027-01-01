@@ -2,7 +2,7 @@
 
 Run [Claude Code](https://code.claude.com/docs) in a rootless Podman container
 that sees only the current folder and reaches only the domains and host ports
-you allow. It can also run [managers](#managers): assistants that run all the
+you allow. It can also run [managers](#managers): named Claudes that run all the
 time, work through tasks and talk to you on Telegram.
 
 ## Install
@@ -129,8 +129,8 @@ To start over: `podman volume rm ccs-mise ccs-cache`.
 
 ## Managers
 
-A manager is a Claude Code that never stops. It keeps a task list, hands work to
-one agent at a time, opens pull requests, runs scheduled jobs and tracks things
+A manager is a Claude Code that never stops. It keeps a task list, hands tasks to
+one worker at a time, opens pull requests, runs scheduled jobs and tracks things
 for you. You can have several. Each has its own Claude login, secrets, projects,
 instructions and bot, and can't see the others.
 
@@ -146,7 +146,7 @@ ccs manager start home           # from now on also at boot
 
 Talk to it on Telegram, in the Claude app or at claude.ai/code (Remote Control),
 or over SSH with `ccs manager attach home`. Ctrl-b then a number switches between
-its screen, tasks, schedule and a shell; Ctrl-b d leaves.
+its screen, tasks, schedule, job logs and a shell; Ctrl-b d leaves.
 
 `ccs manager help` lists the other commands. `ccs manager dashboard` starts a web
 page with every manager's tasks, jobs and logs, at http://127.0.0.1:8470. It has
@@ -160,12 +160,15 @@ change `manager.toml` instead.
 
 | In `~/managers/home` | |
 | --- | --- |
-| `config/manager.toml` | projects, extra domains, quiet hours, memory |
+| `config/manager.toml` | projects, extra domains, quiet hours, summary time, memory |
 | `claude/CLAUDE.md`, `claude/agents/` | your instructions and its agents |
+| `claude/gitconfig` | the name and email on its commits, not copied from yours |
 | `work/` | tasks, activities, notes, schedule, logs and clones |
 | `claude/` | its Claude login and history |
 
-The manager can only change `work/` and its history. Edit the others yourself,
+The manager can only change `work/` and its history, and Claude ignores settings,
+instructions, agents and hooks it finds in `work/`. Workers are told to read a
+project's `CLAUDE.md` themselves. Edit the others yourself,
 then `ccs manager restart home`; extra domains and quiet hours apply at once. Include
 the folder in your backups, and keep them private: it holds the login.
 
@@ -177,10 +180,20 @@ need a paid plan for private ones. Without them, only its instructions hold it
 back.
 
 **Schedule.** Ask it ("every Monday at 9, …") or edit `work/schedule.toml`. You
-get a message about every change, sent by the gate and not by Claude.
+get a message about every change, also to the scripts in `work/checks/`, sent by
+the gate and not by Claude. A script can still call other files, so read those
+messages.
 The manager runs only the last valid schedule that the gate has seen, so a broken
 file changes nothing. A job's `check` may end with exit code 1 and no output, as
 `grep` does without a match; other errors count as a failure.
+
+**Quiet hours.** Notifications from that time come together when quiet hours are
+over and the summary is due. Telegram answers don't pass through the gate, so for
+those only its instructions keep it quiet.
+
+**Memory.** Each manager may use 3 GB. A job waits up to an hour for a running
+worker, and workers wait for jobs. Lower `memory` if you run several managers on
+a small machine.
 
 **Slack instead of Telegram.** Create it with `--no-telegram` and set the secret
 `SLACK_WEBHOOK_URL`. Notifications go to Slack, and you answer with Remote Control.

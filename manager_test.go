@@ -59,7 +59,7 @@ func TestManagerFiles(t *testing.T) {
 		t.Fatalf("%+v %v", c, err)
 	}
 	b, _ := os.ReadFile(m.path("work", "schedule.toml"))
-	if jobs, err := parseSchedule(string(b)); err != nil || len(jobs) != 1 || !jobs[0].Send {
+	if jobs, err := parseSchedule(string(b)); err != nil || len(jobs) != 0 {
 		t.Errorf("%+v %v", jobs, err)
 	}
 	if b, _ := os.ReadFile(m.path("claude", "settings.json")); !json.Valid(b) {
@@ -73,11 +73,21 @@ func TestManagerFiles(t *testing.T) {
 	if b, _ := os.ReadFile(m.path("work", "tasks.md")); string(b) != "mine" {
 		t.Error("overwrote a file")
 	}
+	if b, _ := os.ReadFile(m.path("claude", "gitconfig")); !strings.Contains(string(b), "work@ccs.invalid") {
+		t.Error("no name for commits", string(b))
+	}
 	// A one-off session must not be able to open a manager's login.
 	if checkDir(m.path("claude")) == nil || checkDir(managersDir()) == nil {
 		t.Error("ccs can open a manager's folder")
 	}
-	for _, bad := range []string{`projects = ["../x"]`, `projects = ["a/.."]`, `projects = ["-x/y"]`, `allow = ["a b"]`, `quiet = "x"`, `memory = "3g --privileged"`, `typo = 1`} {
+	if err := checkDir(filepath.Join(managersDir(), "my-app")); err != nil {
+		t.Error("a project next to the managers:", err)
+	}
+	os.MkdirAll(filepath.Join(managersDir(), "my-app"), 0o700)
+	if manager("my-app").create(nil) == nil {
+		t.Error("made a manager from someone's project")
+	}
+	for _, bad := range []string{`projects = ["../x"]`, `projects = ["a/.."]`, `projects = ["-x/y"]`, `allow = ["a b"]`, `quiet = "x"`, `summary = "7"`, `memory = "3g --privileged"`, `typo = 1`} {
 		write(t, m.path("config", "manager.toml"), bad)
 		if _, err := m.config(); err == nil {
 			t.Error("accepted", bad)
@@ -93,7 +103,7 @@ func TestManagerUnits(t *testing.T) {
 	claude := quadlet("x", "", "", "manager", m.options(c, secrets, false))
 	gate := quadlet("x", "", "", "gate", m.gateOptions(secrets))
 	for _, want := range []string{"Network=none\n", "DropCapability=all\n", "NoNewPrivileges=true\n", "/config:/manager:ro\n", "/sock:/run/ccs:ro\n",
-		"/claude/settings.json:/home/claude/.claude/settings.json:ro\n", "/claude/agents:/home/claude/.claude/agents:ro\n", "/claude/plugins:/home/claude/.claude/plugins:ro\n", "/gate/accepted:/schedule:ro\n",
+		"/claude/settings.json:/home/claude/.claude/settings.json:ro\n", "/claude/agents:/home/claude/.claude/agents:ro\n", "/claude/plugins:/home/claude/.claude/plugins:ro\n", "/gate/accepted:/schedule:ro\n", "/paused:/paused:ro\n",
 		"/telegram.json:/telegram/access.json:ro\n", "Secret=ccs.m.work.GH_TOKEN,type=env,target=GH_TOKEN\n", "--memory=3g\n"} {
 		if !strings.Contains(claude, want) {
 			t.Errorf("missing %q in\n%s", want, claude)
@@ -123,8 +133,8 @@ func TestSchedule(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ before, after, want string }{
-		{one, "# note\n" + one, ""}, {"", one, `New job "a" (0 7 * * *): p`}, {one, "", `Removed job "a"`},
-		{one, one + "check=\"curl x\"\n", "Changed job \"a\" (0 7 * * *): p\nRuns this command first: curl x"},
+		{one, "# note\n" + one, ""}, {"", one, "New job \"a\" (0 7 * * *): p\nIt doesn't send you its answer."}, {one, "", `Removed job "a"`},
+		{one, one + "check=\"curl x\"\nsend=true\n", "Changed job \"a\"\ncheck was: \ncheck is now: curl x\nsend was: false\nsend is now: true"},
 	} {
 		a, _ := parseSchedule(c.before)
 		b, _ := parseSchedule(c.after)
@@ -134,9 +144,112 @@ func TestSchedule(t *testing.T) {
 	}
 }
 
+func TestSummary(t *testing.T) {
+	jobs, err := parseSchedule("# no jobs" + summaryJob("08:30"))
+	if err != nil || len(jobs) != 1 || jobs[0].Cron != "30 8 * * *" || jobs[0].Prompt != summaryPrompt || !jobs[0].Send {
+		t.Errorf("%+v %v", jobs, err)
+	}
+	if summaryJob("") != "" {
+		t.Error("a summary nobody wants")
+	}
+}
+
+func TestRelease(t *testing.T) {
+	for _, c := range []struct{ summary, made, want string }{
+		{"07:00", "2027-01-04 12:00", "2027-01-04 12:00"}, // not quiet
+		{"07:00", "2027-01-04 23:00", "2027-01-05 07:00"},
+		{"07:00", "2027-01-05 06:59", "2027-01-05 07:00"},
+		{"09:00", "2027-01-04 23:00", "2027-01-05 09:00"},
+		{"09:00", "2027-01-05 08:00", "2027-01-05 08:00"},
+		{"06:30", "2027-01-05 06:45", "2027-01-05 07:00"}, // summary in quiet hours
+		{"", "2027-01-04 23:00", "2027-01-05 07:00"},
+	} {
+		if got := release(managerConfig{Quiet: "22:00-07:00", Summary: c.summary}, at(c.made)); !got.Equal(at(c.want)) {
+			t.Errorf("%+v: %s", c, got)
+		}
+	}
+}
+
+func TestWorkerAndJobTakeTurns(t *testing.T) {
+	old := turnDir
+	turnDir = t.TempDir()
+	defer func() { turnDir = old }()
+	hook := func(event string) error { return workerHook(event, strings.NewReader(`{"agent_id":"a1"}`)) }
+	if err := errors.Join(hook("ask"), hook("start")); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan func())
+	go func() {
+		done, err := jobTurn(context.Background())
+		if err != nil {
+			t.Error(err)
+		}
+		started <- done
+	}()
+	select {
+	case <-started:
+		t.Fatal("the job didn't wait for the worker")
+	case <-time.After(300 * time.Millisecond):
+	}
+	if hook("ask") == nil {
+		t.Error("a new worker went before the waiting job")
+	}
+	if err := hook("stop"); err != nil {
+		t.Error(err)
+	}
+	(<-started)()
+	if err := hook("ask"); err != nil {
+		t.Error("refused after the job:", err)
+	}
+	hook("start")
+	os.Chtimes(turnDir+"/worker-a1", time.Time{}, time.Now().Add(-2*time.Hour))
+	if len(workersRunning()) != 0 {
+		t.Error("a lost worker blocks jobs forever")
+	}
+	if workerHook("start", strings.NewReader(`{"agent_id":"../x"}`)) == nil {
+		t.Error("accepted a path")
+	}
+	if !json.Valid([]byte(workerHooks)) {
+		t.Error("bad hooks")
+	}
+}
+
+func TestScripts(t *testing.T) {
+	d := t.TempDir()
+	g := &gate{work: d + "/work", state: d + "/state"}
+	os.MkdirAll(d+"/state/queue", 0o700)
+	write(t, d+"/secret", "s3cret")
+	step := func(want, accepted string) {
+		t.Helper()
+		if err := g.watchScripts(); err != nil {
+			t.Fatal(err)
+		}
+		told := ""
+		list, _ := filepath.Glob(d + "/state/queue/*.txt")
+		for _, l := range list {
+			b, _ := os.ReadFile(l)
+			told += string(b)
+			os.Remove(l)
+		}
+		b, _ := os.ReadFile(d + "/state/accepted/checks/ci.sh")
+		if strings.TrimSpace(told) != want || string(b) != accepted {
+			t.Errorf("told %q, accepted %q", told, b)
+		}
+	}
+	step("", "")
+	write(t, d+"/work/checks/ci.sh", "one")
+	step("New script checks/ci.sh:\none", "one")
+	step("", "one")
+	write(t, d+"/work/checks/ci.sh", "two")
+	step("Changed script checks/ci.sh:\ntwo", "two")
+	os.Remove(d + "/work/checks/ci.sh")
+	os.Symlink(d+"/secret", d+"/work/checks/ci.sh")
+	step("Removed script checks/ci.sh", "")
+}
+
 func TestScheduler(t *testing.T) {
 	d := t.TempDir()
-	s := &scheduler{accepted: d, requests: t.TempDir(), next: map[string]time.Time{}, queue: make(chan job, 9)}
+	s := &scheduler{accepted: d, requests: t.TempDir(), paused: t.TempDir(), next: map[string]time.Time{}, queue: make(chan job, 9)}
 	file := filepath.Join(d, "schedule.toml")
 	write(t, file, "[[job]]\nname=\"a\"\ncron=\"0 7 * * *\"\nprompt=\"p\"\n")
 	runs := func(now string, want int) {
@@ -153,14 +266,14 @@ func TestScheduler(t *testing.T) {
 	runs("2027-01-04 07:00", 1)
 	runs("2027-01-04 07:01", 0)
 	runs("2027-01-05 07:00", 1)
-	write(t, s.requests+"/a.run", "")
+	write(t, s.requests+"/a", "")
 	runs("2027-01-05 08:00", 1)
 	runs("2027-01-05 08:01", 0)
-	write(t, s.requests+"/a.paused", "")
+	write(t, s.paused+"/a", "")
 	runs("2027-01-06 07:00", 0)
-	write(t, s.requests+"/a.run", "")
+	write(t, s.requests+"/a", "")
 	runs("2027-01-06 08:00", 1)
-	os.Remove(s.requests + "/a.paused")
+	os.Remove(s.paused + "/a")
 	s.waiting.add("a")
 	runs("2027-01-07 07:00", 0) // the previous run isn't done
 }
@@ -168,7 +281,7 @@ func TestScheduler(t *testing.T) {
 func TestQueueReportsOnce(t *testing.T) {
 	var got []string
 	s := &scheduler{queue: make(chan job, 9), notify: func(m string) { got = append(got, m) }}
-	s.run = func(_ context.Context, _ string, j job) (string, error) {
+	s.run = func(_ context.Context, j job) (string, error) {
 		if j.Prompt == "fail" {
 			return "", errors.New("boom")
 		}
@@ -185,12 +298,15 @@ func TestQueueReportsOnce(t *testing.T) {
 }
 
 func TestRunJob(t *testing.T) {
-	bin, work := t.TempDir(), t.TempDir()
+	bin, work, accepted := t.TempDir(), t.TempDir(), t.TempDir()
+	old := turnDir
+	turnDir = t.TempDir()
+	defer func() { turnDir = old }()
 	write(t, bin+"/claude", "#!/bin/sh\ncat\necho \"token=$TELEGRAM_BOT_TOKEN\"\n[ ! -e fail ]\n")
 	os.Chmod(bin+"/claude", 0o700)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("TELEGRAM_BOT_TOKEN", "secret")
-	run := func(j job) (string, error) { j.Name = "a"; return runJob(context.Background(), work, j) }
+	run := func(j job) (string, error) { j.Name = "a"; return runJob(context.Background(), work, accepted, j) }
 	if out, err := run(job{Prompt: "hi"}); err != nil || out != "hitoken=\n" {
 		t.Errorf("%q %v", out, err)
 	}
@@ -207,6 +323,11 @@ func TestRunJob(t *testing.T) {
 		if _, err := run(job{Prompt: "hi", Check: bad}); err == nil {
 			t.Error("a failed check was ignored:", bad)
 		}
+	}
+	write(t, accepted+"/checks/a.sh", "echo reported")
+	write(t, work+"/checks/a.sh", "echo unreported")
+	if out, err := run(job{Prompt: "hi", Check: "bash ./checks/a.sh"}); err != nil || !strings.Contains(out, "\nreported") {
+		t.Errorf("%q %v", out, err)
 	}
 	write(t, work+"/fail", "")
 	if _, err := run(job{Prompt: "why"}); err == nil || !strings.Contains(err.Error(), "why") {
@@ -257,7 +378,7 @@ func TestGate(t *testing.T) {
 		t.Error("sent in quiet hours", sent)
 	}
 	step("2027-01-05 07:00")
-	if len(sent) != 2 || !strings.Contains(sent[0], `New job "evil"`) || sent[1] != "hello" {
+	if len(sent) != 1 || !strings.Contains(sent[0], `New job "evil"`) || !strings.HasSuffix(sent[0], "\n\nhello") {
 		t.Errorf("%q", sent)
 	}
 	if l, _ := os.ReadDir(g.outbox); len(l) != 1 {
@@ -285,7 +406,8 @@ func TestGate(t *testing.T) {
 
 func TestGateAcceptsSchedule(t *testing.T) {
 	d := t.TempDir()
-	g := &gate{work: d, state: d}
+	write(t, d+"/manager.toml", "")
+	g := &gate{rules: &gateRules{file: d + "/manager.toml"}, work: d, state: d}
 	os.MkdirAll(d+"/queue", 0o700)
 	os.MkdirAll(d+"/accepted", 0o700)
 	one := "[[job]]\nname=\"a\"\ncron=\"0 7 * * *\"\nprompt=\"p\"\n"
@@ -313,6 +435,10 @@ func TestGateAcceptsSchedule(t *testing.T) {
 			os.Remove(l)
 		}
 		b, _ := os.ReadFile(d + "/accepted/schedule.toml")
+		_, err := os.Stat(d + "/accepted/" + rejectedFile)
+		if broken := i == 1 || i == 2; broken != (err == nil) {
+			t.Errorf("step %d: the dashboard would say broken: %v", i, err == nil)
+		}
 		if (c.told == "") != (told == "") || !strings.Contains(told, c.told) || string(b) != c.accepted {
 			t.Errorf("step %d: told %q, accepted %q", i, told, b)
 		}
@@ -424,6 +550,7 @@ func TestDashboard(t *testing.T) {
 	os.Symlink(d+"/secret", d+"/home/work/notes.md")
 	os.Symlink(d+"/secret", d+"/home/work/logs/a/20270104-080000-ok.log")
 	os.Mkdir(d+"/home/requests", 0o700)
+	os.Mkdir(d+"/home/paused", 0o700)
 	h := newDashboard(d, []string{"box.ts.net"}).handler()
 	do := func(method, path string, head ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "http://localhost:8470"+path, nil)
@@ -454,11 +581,11 @@ func TestDashboard(t *testing.T) {
 	if do("POST", "/job/home/a/run", "Sec-Fetch-Site", "cross-site").Code != 403 {
 		t.Error("another site pressed a button")
 	}
-	has := func(f string) bool { _, err := os.Stat(d + "/home/requests/" + f); return err == nil }
+	has := func(f string) bool { _, err := os.Stat(d + "/home/" + f); return err == nil }
 	for _, c := range []struct {
 		action, file string
 		want         bool
-	}{{"run", "a.run", true}, {"pause", "a.paused", true}, {"pause", "a.paused", true}, {"resume", "a.paused", false}} {
+	}{{"run", "requests/a", true}, {"pause", "paused/a", true}, {"pause", "paused/a", true}, {"resume", "paused/a", false}} {
 		if w := do("POST", "/job/home/a/"+c.action); w.Code != 303 || has(c.file) != c.want {
 			t.Error(c.action, w.Code)
 		}
@@ -470,7 +597,7 @@ func TestDashboard(t *testing.T) {
 
 func TestLiveArgs(t *testing.T) {
 	got := strings.Join(liveArgs("home", &managerConfig{Telegram: true, RemoteControl: true}, true), " ")
-	if got != "--agent manager --remote-control home --channels plugin:telegram@claude-plugins-official --continue" {
+	if got != "--agent manager --setting-sources user --settings "+workerHooks+" --remote-control home --channels plugin:telegram@claude-plugins-official --continue" {
 		t.Error(got)
 	}
 }

@@ -9,7 +9,7 @@ The domains and host ports that the sandbox of a folder can reach.
 _Avoid_: Permissions, allowlist, network rules
 
 **Manager**:
-A named, always-on assistant with its own instructions, projects and schedule.
+A named, always-on Claude with its own instructions, projects and schedule.
 _Avoid_: Orchestrator, bot, assistant
 
 **Gate**:

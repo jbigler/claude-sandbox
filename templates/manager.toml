@@ -2,6 +2,7 @@
 projects = [@PROJECTS@]      # OWNER/REPO on GitHub; cloned at the next restart
 allow = []                # extra domains; applies within seconds
 quiet = "22:00-07:00"     # notifications wait until this ends; "" for never
+summary = "07:00"         # a morning summary, after which held notifications come; "" for none
 telegram = @TELEGRAM@
 remote_control = true     # also in the Claude app and at claude.ai/code
 memory = "3g"             # applies after `ccs manager restart @NAME@`
