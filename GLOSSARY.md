@@ -17,13 +17,17 @@ An agent that a manager hands a task to.
 _Avoid_: Subagent, builder
 
 **Task**:
-A piece of work in a manager's list.
+A piece of work that a manager does.
 _Avoid_: Ticket, to-do
 
 **Job**:
 Something a manager runs on a schedule.
 _Avoid_: Cron, scheduled task
 
+**Activity**:
+Something you do yourself, which a manager tracks for you.
+_Avoid_: Task, to-do, reminder
+
 **Project**:
-A folder that a manager may work in.
-_Avoid_: Workspace, repo
+For a manager, a repository it may work in. For a one-off run, the current folder.
+_Avoid_: Workspace
