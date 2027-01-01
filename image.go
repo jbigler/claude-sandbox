@@ -91,6 +91,15 @@ func latestMise() (string, error) {
 	return checked("mise", v, err)
 }
 
+func latestBun() (string, error) {
+	res, err := get("https://github.com/oven-sh/bun/releases/latest")
+	v := ""
+	if err == nil {
+		v = strings.TrimPrefix(path.Base(res.Request.URL.Path), "bun-v")
+	}
+	return checked("Bun", v, err)
+}
+
 func podman(args ...string) *exec.Cmd {
 	c := exec.Command("podman", args...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -152,6 +161,9 @@ func buildImage(cfg *Config, full bool) error {
 		return fmt.Errorf("image build failed: %w", err)
 	}
 	saveLatest(claude)
+	if err := buildManagerImage(); err != nil {
+		return err
+	}
 	if id, _ := imageInfo(); old != "" && old != id {
 		// Project images are built on the old one and would keep it alive.
 		out, _ := exec.Command("podman", "images", "-q", "--filter", "label=ccs.project").Output()

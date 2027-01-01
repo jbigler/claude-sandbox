@@ -1,6 +1,6 @@
 # ccs
 
-Runs Claude Code in a container that is limited to one project folder.
+Runs Claude Code in containers: one-off runs limited to one project folder, and managers that run all the time.
 
 ## Language
 
@@ -11,6 +11,10 @@ _Avoid_: Permissions, allowlist, network rules
 **Manager**:
 A named, always-on assistant with its own instructions, projects and schedule.
 _Avoid_: Orchestrator, bot, assistant
+
+**Gate**:
+The part of a manager that holds its network connection, enforces its access and sends its notifications.
+_Avoid_: Proxy, sidecar
 
 **Worker**:
 An agent that a manager hands a task to.

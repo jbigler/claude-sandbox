@@ -17,12 +17,14 @@ import (
 
 // Config is ~/.config/ccs/config.toml. It is never mounted into a container.
 type Config struct {
-	Memory     string              `json:"memory,omitempty" toml:"memory,omitempty"`
-	Packages   []string            `json:"packages,omitempty" toml:"packages,omitempty"`
-	SigningKey string              `json:"signing_key,omitempty" toml:"signing_key,omitempty"`
-	Allow      []string            `json:"allow,omitempty" toml:"allow,omitempty"`
-	Ports      []int               `json:"ports,omitempty" toml:"ports,omitempty"`
-	Projects   map[string]*Project `json:"projects,omitempty" toml:"projects,omitempty"`
+	Memory     string   `json:"memory,omitempty" toml:"memory,omitempty"`
+	Packages   []string `json:"packages,omitempty" toml:"packages,omitempty"`
+	SigningKey string   `json:"signing_key,omitempty" toml:"signing_key,omitempty"`
+	Allow      []string `json:"allow,omitempty" toml:"allow,omitempty"`
+	Ports      []int    `json:"ports,omitempty" toml:"ports,omitempty"`
+	// Names the dashboard may be opened under, besides localhost.
+	DashboardHosts []string            `json:"dashboard_hosts,omitempty" toml:"dashboard_hosts,omitempty"`
+	Projects       map[string]*Project `json:"projects,omitempty" toml:"projects,omitempty"`
 }
 
 // Project settings apply to that folder and everything below it.

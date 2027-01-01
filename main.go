@@ -18,7 +18,9 @@ import (
 const usage = `Usage:
   ccs [flags] [claude args...]   Claude Code, sandboxed to this folder
   ccs [flags] shell [args...]    bash in the same sandbox
-  ccs [flags] manage [args...]   log in, change settings and plugins (no project mounted)
+  ccs [flags] setup [args...]    log in, change settings and plugins (no project mounted)
+
+  ccs manager help               assistants that run all the time
 
   ccs allow [--global] [--remove] DOMAIN...   example.com, *.example.com, host:port
   ccs port  [--global] [--remove] PORT...     open a port on this machine (next session)
@@ -118,9 +120,9 @@ func parseSession(args []string, dir string) (*session, error) {
 	}
 	if len(args) > 0 {
 		switch args[0] {
-		case "shell", "manage":
+		case "shell", "setup", "manage": // manage: the old name of setup
 			s.shell = args[0] == "shell"
-			if args[0] == "manage" {
+			if !s.shell {
 				s.dir = ""
 			}
 			if args, err = s.parseFlags(args[1:]); err != nil {
@@ -318,6 +320,10 @@ func complete(what string) {
 		offer(c.access(dir, nil, nil).domains)
 	case "port":
 		offer(c.access(dir, nil, nil).ports)
+	case "manager":
+		for _, m := range managers() {
+			fmt.Println(m)
+		}
 	case "secret":
 		all, _ := podmanSecrets()
 		for _, s := range secretsFor(dir, all) {
@@ -352,6 +358,18 @@ func main() {
 			die("usage: ccs update [--full]")
 		}
 		check(update(on["--full"]))
+	case "manager":
+		check(managerCmd(args[1:]))
+	case "_weekly":
+		check(weekly())
+	case "_gate":
+		check(gateMain())
+	case "_manager":
+		check(supervise())
+	case "_live":
+		check(live(slices.Contains(args, "--once")))
+	case "_dashboard":
+		check(dashboardMain())
 	case "_image":
 		check(migrateJSON())
 		c, err := loadConfig()

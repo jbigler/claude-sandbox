@@ -20,7 +20,7 @@ const (
 )
 
 // What Claude Code loads code or instructions from, shared by every project.
-// Read-only outside `ccs manage`, so one project can't plant something that
+// Read-only outside `ccs setup`, so one project can't plant something that
 // runs in the others. settings.json is here because its hooks run commands.
 var (
 	sharedDirs = []string{"plugins", "skills", "commands", "agents", "rules",
@@ -35,6 +35,16 @@ var (
 		"gitconfig":     "", // git config can define commands too
 	}
 )
+
+// sharedPaths lists everything mounted read-only from the state folder.
+func sharedPaths() []string {
+	shared := slices.Clone(sharedDirs)
+	for f := range sharedFiles {
+		shared = append(shared, f)
+	}
+	slices.Sort(shared)
+	return shared
+}
 
 type session struct {
 	dir         string // project, "" for manage
@@ -61,7 +71,7 @@ func checkDir(dir string) error {
 		return fmt.Errorf("refusing to open %s; go to a project folder", dir)
 	}
 	exe, _ := os.Executable()
-	for _, p := range []string{stateDir(), configDir(), filepath.Dir(exe), filepath.Join(home(), ".local/share/containers")} {
+	for _, p := range []string{stateDir(), configDir(), managersDir(), filepath.Dir(exe), filepath.Join(home(), ".local/share/containers")} {
 		if p = real(p); within(p, dir) || within(dir, p) {
 			return fmt.Errorf("refusing to open %s: it overlaps %s, which the sandbox must not change", dir, p)
 		}
@@ -134,12 +144,7 @@ func (s *session) podmanArgs(img, state, sockets, memory string, secrets []secre
 	}
 	if s.dir != "" {
 		a = append(a, "-v", s.dir+":"+s.dir)
-		shared := slices.Clone(sharedDirs)
-		for f := range sharedFiles {
-			shared = append(shared, f)
-		}
-		slices.Sort(shared)
-		for _, f := range shared {
+		for _, f := range sharedPaths() {
 			a = append(a, "-v", filepath.Join(state, f)+":"+chome+"/.claude/"+f+":ro")
 		}
 		a = append(a, "--tmpfs", chome+"/.claude/"+pluginData+":rw,nosuid,nodev,mode=1777")
@@ -166,7 +171,7 @@ func (s *session) podmanArgs(img, state, sockets, memory string, secrets []secre
 }
 
 // seedGitconfig creates the sandbox's git config with your name and email. It
-// is only ever created: after that it belongs to you and `ccs manage`. The host
+// is only ever created: after that it belongs to you and `ccs setup`. The host
 // never reads it, so nothing written there can run on the host.
 func seedGitconfig(state string) error {
 	file := filepath.Join(state, "gitconfig")
@@ -312,7 +317,7 @@ func (s *session) run() (code int, err error) {
 	}
 
 	if s.dir != "" && !s.shell && !loggedIn(state, secrets) {
-		fmt.Fprintln(os.Stderr, "ccs: not logged in yet; `ccs manage` is the best place for that and for settings")
+		fmt.Fprintln(os.Stderr, "ccs: not logged in yet; `ccs setup` is the best place for that and for settings")
 	}
 	cmd := podman(s.podmanArgs(img, state, sockets, cfg.Memory, secrets,
 		isTTY(os.Stdin) && isTTY(os.Stdout), env)...)

@@ -1,11 +1,12 @@
 # Installed by ccs's install.sh; `ccs update` overwrites it.
-set -l cmds shell manage allow port package secret status update help
+set -l cmds shell setup manage manager allow port package secret status update help
 set -l top "not __fish_seen_subcommand_from $cmds"
-set -l session "not __fish_seen_subcommand_from allow port package secret status update help"
+set -l session "not __fish_seen_subcommand_from manager allow port package secret status update help"
 
 complete -c ccs -f
 complete -c ccs -n $top -a shell -d 'Open bash in the sandbox'
-complete -c ccs -n $top -a manage -d 'Log in, change settings and plugins'
+complete -c ccs -n $top -a setup -d 'Log in, change settings and plugins'
+complete -c ccs -n $top -a manager -d 'Assistants that run all the time'
 complete -c ccs -n $top -a allow -d 'Allow a domain for this project'
 complete -c ccs -n $top -a port -d 'Open a host port for this project'
 complete -c ccs -n $top -a package -d 'Add Debian packages for this project'
@@ -34,3 +35,10 @@ complete -c ccs -n '__fish_seen_subcommand_from package; and not __fish_seen_sub
 complete -c ccs -n '__fish_seen_subcommand_from package; and not __fish_seen_subcommand_from add clear' -a clear -d 'Remove all of them'
 
 complete -c ccs -n '__fish_seen_subcommand_from update' -l full -d 'Also refresh Debian packages'
+
+set -l manager "__fish_seen_subcommand_from manager"
+set -l actions create setup start stop restart attach logs list secret remove dashboard
+complete -c ccs -n "$manager; and not __fish_seen_subcommand_from $actions" -a "$actions"
+complete -c ccs -n "$manager; and __fish_seen_subcommand_from setup start stop restart attach logs secret remove" -a '(ccs _complete manager)'
+complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l project -x -d 'OWNER/REPO on GitHub'
+complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l no-telegram -d 'Without a Telegram bot'

@@ -99,6 +99,10 @@ func setSecret(id, name string) error {
 	if len(v) == 0 {
 		return errors.New("empty value, nothing saved")
 	}
+	return saveSecret(id, v)
+}
+
+func saveSecret(id string, v []byte) error {
 	exec.Command("podman", "secret", "rm", id).Run() // absent the first time
 	c := exec.Command("podman", "secret", "create", id, "-")
 	c.Stdin, c.Stderr = bytes.NewReader(v), os.Stderr

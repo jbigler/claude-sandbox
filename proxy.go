@@ -146,6 +146,7 @@ func (e *blockedError) Error() string { return e.msg }
 type proxy struct {
 	rules func() []rule // read per connection, so `ccs allow` applies live
 	open  bool          // --open-network: any public host
+	hint  string        // how to allow a domain
 
 	mu      sync.Mutex
 	blocked []string // "suggested command argument", unique
@@ -165,7 +166,11 @@ func (p *proxy) block(host string, port int, private bool) error {
 	if private {
 		why = "is a private address"
 	}
-	return &blockedError{fmt.Sprintf("ccs: %s %s. To allow it, run on the host: ccs allow %s", host, why, arg)}
+	hint := p.hint
+	if hint == "" {
+		hint = "To allow it, run on the host: ccs allow"
+	}
+	return &blockedError{fmt.Sprintf("ccs: %s %s. %s %s", host, why, hint, arg)}
 }
 
 // dial connects to addr if the rules allow it. It resolves the name itself and
