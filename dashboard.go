@@ -19,7 +19,7 @@ import (
 var logRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-(ok|failed|running)\.log$`)
 
 type dashboard struct {
-	dir   string   // has NAME/work and NAME/requests
+	dir   string   // has NAME/work, NAME/requests and NAME/schedule
 	hosts []string // allowed Host names besides the loopback ones
 	page  *template.Template
 }
@@ -50,13 +50,13 @@ func (d *dashboard) managers(now time.Time) (out []managerView) {
 		m.Tasks, _ = readIn(work, "tasks.md")
 		m.Activities, _ = readIn(work, "activities.md")
 		m.Notes, _ = readIn(work, "notes.md")
-		text, err := readIn(work, "schedule.toml")
-		jobs, err2 := parseSchedule(text)
-		for _, e := range []error{err, err2} {
-			if e != nil {
-				m.Error = "schedule.toml: " + e.Error()
+		if text, err := readIn(work, "schedule.toml"); err == nil {
+			if _, err := parseSchedule(text); err != nil {
+				m.Error = "schedule.toml has an error, so the last good schedule stays in use: " + err.Error()
 			}
 		}
+		accepted, _ := readIn(filepath.Join(d.dir, m.Name, "schedule"), "schedule.toml")
+		jobs, _ := parseSchedule(accepted) // checked by the gate
 		for _, j := range jobs {
 			v := jobView{job: j, Next: j.sched.Next(now).Format("Mon 2 Jan 15:04")}
 			_, err := os.Lstat(filepath.Join(d.dir, m.Name, "requests", j.Name+".paused"))

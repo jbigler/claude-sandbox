@@ -34,6 +34,7 @@ const (
 	outboxMount   = "/outbox"   // messages for the gate to send
 	requestsMount = "/requests" // from the dashboard
 	gateMount     = "/gate"     // only in the gate
+	scheduleMount = "/schedule" // the schedule the gate accepted, read-only
 	telegramMount = "/telegram" // the plugin's state, a tmpfs
 )
 
@@ -201,6 +202,7 @@ func (m manager) options(c *managerConfig, secrets []secret, setup bool) []optio
 		volume(m.path("work"), workMount),
 		volume(m.path("outbox"), outboxMount),
 		volume(m.path("requests"), requestsMount),
+		volume(m.path("gate", "accepted"), scheduleMount+":ro"),
 		volume(m.path("claude"), claude),
 		volume(m.container()+"-mise", chome+"/.local/share/mise"),
 		volume(m.container()+"-cache", chome+"/.cache"))
@@ -285,8 +287,17 @@ func systemctl(args ...string) error {
 	return nil
 }
 
-func active(unit string) bool {
-	return exec.Command("systemctl", "--user", "is-active", "-q", unit+".service").Run() == nil
+// unitState is "active", "inactive", "failed", or "activating", which includes
+// the wait before a crashed unit starts again.
+func unitState(unit string) string {
+	out, _ := exec.Command("systemctl", "--user", "show", "-p", "ActiveState", "--value", unit+".service").Output()
+	return strings.TrimSpace(string(out))
+}
+
+// stopped is false if systemd can't say.
+func stopped(unit string) bool {
+	s := unitState(unit)
+	return s == "inactive" || s == "failed"
 }
 
 // writeUnits also checks everything the units mount, so a link that setup left
@@ -296,7 +307,7 @@ func (m manager) writeUnits() error {
 	if err != nil {
 		return err
 	}
-	if err := prepareState(m.path("claude")); err != nil {
+	if err := errors.Join(m.createDirs(), prepareState(m.path("claude"))); err != nil {
 		return err
 	}
 	secrets, err := m.secrets()
@@ -313,12 +324,17 @@ func (m manager) writeUnits() error {
 	return systemctl("daemon-reload")
 }
 
+func (m manager) createDirs() (err error) {
+	for _, d := range []string{"config", "work", "outbox", "requests", "sock", "gate/queue", "gate/accepted", "claude/agents"} {
+		err = errors.Join(err, os.MkdirAll(m.path(d), 0o700))
+	}
+	return err
+}
+
 // createFiles makes a manager's folder. It never overwrites a file.
 func (m manager) createFiles(projects []string, telegram bool) error {
-	for _, d := range []string{"config", "work", "outbox", "requests", "sock", "gate/queue", "claude/agents"} {
-		if err := os.MkdirAll(m.path(d), 0o700); err != nil {
-			return err
-		}
+	if err := m.createDirs(); err != nil {
+		return err
 	}
 	quoted := []string{}
 	for _, p := range projects {
@@ -411,7 +427,7 @@ func (m manager) setup() error {
 	if err != nil {
 		return err
 	}
-	if active(m.container()) {
+	if !stopped(m.container()) {
 		return fmt.Errorf("stop it first: ccs manager stop %s", m)
 	}
 	if err := ensureManagerImage(); err != nil {
@@ -490,7 +506,8 @@ func (m manager) pairTelegram() error {
 		return err
 	}
 	fmt.Println("paired")
-	return sendTelegram(string(token), fmt.Sprint(id), "Paired with the ccs manager "+string(m)+".")
+	_, err = sendTelegram(string(token), fmt.Sprint(id), "Paired with the ccs manager "+string(m)+".")
+	return err
 }
 
 func (m manager) start(verb string) error {
@@ -589,7 +606,7 @@ func buildManagerImage() error {
 		units = append(units, m.gate(), m.container())
 	}
 	for _, u := range units {
-		if active(u) {
+		if !stopped(u) {
 			err = errors.Join(err, systemctl("restart", u))
 		}
 	}
@@ -602,7 +619,7 @@ func (m manager) remove() error {
 		return fmt.Errorf("no manager %s", m)
 	}
 	for _, u := range []string{m.container(), m.gate()} {
-		if active(u) {
+		if !stopped(u) {
 			if err := systemctl("stop", u); err != nil {
 				return err
 			}
@@ -652,7 +669,7 @@ func (m manager) secretCmd(args []string) error {
 	} else if err := podman("secret", "rm", id).Run(); err != nil {
 		return err
 	}
-	if active(m.container()) {
+	if !stopped(m.container()) {
 		fmt.Printf("applies after: ccs manager restart %s\n", m)
 	}
 	return nil
@@ -675,7 +692,7 @@ func refreshDashboard(create bool) error {
 		option{quadlet: "Environment=CCS_DASHBOARD_HOSTS=" + strings.Join(cfg.DashboardHosts, ",")})
 	for _, m := range managers() {
 		at := "/managers/" + string(m)
-		opts = append(opts, volume(m.path("work"), at+"/work:ro"), volume(m.path("requests"), at+"/requests"))
+		opts = append(opts, volume(m.path("work"), at+"/work:ro"), volume(m.path("requests"), at+"/requests"), volume(m.path("gate", "accepted"), at+"/schedule:ro"))
 	}
 	text := quadlet("ccs-dashboard", "ccs dashboard", "", "dashboard", opts)
 	if text == string(old) && !create {
@@ -693,7 +710,14 @@ func refreshDashboard(create bool) error {
 func dashboardCmd(args []string) error {
 	switch {
 	case len(args) == 0:
-		for _, h := range must(loadConfig()).DashboardHosts {
+		if len(managers()) == 0 {
+			return errors.New("no managers yet; make one first: ccs manager create NAME")
+		}
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		for _, h := range cfg.DashboardHosts {
 			if !validHost(h) {
 				return fmt.Errorf("bad dashboard_hosts entry %q", h)
 			}
@@ -713,24 +737,15 @@ func dashboardCmd(args []string) error {
 	return errors.New("usage: ccs manager dashboard [stop]")
 }
 
-func must[T any](v T, err error) T {
-	check(err)
-	return v
-}
-
 func listManagers() {
 	for _, m := range managers() {
-		state := "stopped"
-		if active(m.container()) {
-			state = "running"
-		}
 		projects := ""
 		if c, err := m.config(); err != nil {
 			projects = "BAD: " + err.Error()
 		} else {
 			projects = strings.Join(c.Projects, " ")
 		}
-		fmt.Printf("%-16s %-8s %s\n", m, state, projects)
+		fmt.Printf("%-16s %-10s %s\n", m, unitState(m.container()), projects)
 	}
 }
 

@@ -50,7 +50,8 @@ func supervise() error {
 		}
 		time.Sleep(time.Second)
 	}
-	go cloneProjects(cfg.Projects)
+	endInterrupted(workMount)
+	go cloneProjects(filepath.Join(workMount, "projects"), "https://github.com/", cfg.Projects, notify)
 
 	tmux := func(args ...string) error {
 		c := exec.Command("tmux", args...)
@@ -67,7 +68,7 @@ func supervise() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	s := &scheduler{work: workMount, requests: requestsMount, next: map[string]time.Time{}, queue: make(chan job, 50), run: runJob, notify: notify}
+	s := &scheduler{work: workMount, requests: requestsMount, accepted: scheduleMount, next: map[string]time.Time{}, queue: make(chan job, 50), run: runJob, notify: notify}
 	go s.runQueue(ctx)
 	for {
 		s.tick(time.Now())
@@ -87,20 +88,39 @@ func supervise() error {
 	}
 }
 
-func cloneProjects(projects []string) {
+// cloneProjects clones to a temporary folder first, so that an interrupted
+// clone isn't taken for a finished one at the next start.
+func cloneProjects(root, base string, projects []string, notify func(string)) {
+	tmp := filepath.Join(root, ".cloning")
 	for _, p := range projects {
-		dir := filepath.Join(workMount, "projects", p)
+		dir := filepath.Join(root, p)
 		if _, err := os.Stat(dir); err == nil {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		c := exec.CommandContext(ctx, "git", "clone", "-q", "https://github.com/"+p+".git", dir)
+		c := exec.CommandContext(ctx, "git", "clone", "-q", base+p+".git", tmp)
 		c.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 		c.Stderr = os.Stderr
-		if err := c.Run(); err != nil {
-			notify(fmt.Sprintf("Couldn't clone %s. Does GH_TOKEN have access to it? `ccs manager logs` has the details.", p))
+		err := errors.Join(os.RemoveAll(tmp), os.MkdirAll(filepath.Dir(dir), 0o755))
+		if err == nil {
+			err = c.Run()
+		}
+		if err == nil {
+			err = os.Rename(tmp, dir)
 		}
 		cancel()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "ccs: cloning %s: %v\n", p, err)
+			notify(fmt.Sprintf("Couldn't clone %s. Does GH_TOKEN have access to it? `ccs manager logs` has the details.", p))
+		}
+	}
+}
+
+// endInterrupted marks jobs that were running when the container stopped.
+func endInterrupted(work string) {
+	list, _ := filepath.Glob(filepath.Join(work, "logs", "*", "*-running.log"))
+	for _, l := range list {
+		os.Rename(l, strings.TrimSuffix(l, "running.log")+"failed.log")
 	}
 }
 
@@ -153,8 +173,9 @@ func live(once bool) error {
 
 type scheduler struct {
 	work, requests string
+	accepted       string // has the schedule that the gate accepted
 	text           string // the schedule last read
-	jobs           []job  // the last good ones
+	jobs           []job
 	next           map[string]time.Time
 	queue          chan job // one at a time, to save memory
 	waiting        syncSet
@@ -164,11 +185,11 @@ type scheduler struct {
 }
 
 func (s *scheduler) tick(now time.Time) {
-	if text, err := readIn(s.work, "schedule.toml"); err == nil && text != s.text {
-		s.text = text
-		jobs, err := parseSchedule(text)
+	if b, err := os.ReadFile(filepath.Join(s.accepted, "schedule.toml")); err == nil && string(b) != s.text {
+		s.text = string(b)
+		jobs, err := parseSchedule(s.text)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "ccs: schedule.toml:", err) // the gate tells the user
+			fmt.Fprintln(os.Stderr, "ccs: schedule.toml:", err)
 		} else {
 			s.jobs = jobs
 			next := map[string]time.Time{}
@@ -235,8 +256,14 @@ func runJob(ctx context.Context, work string, j job) (string, error) {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		c := group(exec.CommandContext(ctx, "bash", "-c", j.Check))
-		c.Dir, c.Env, c.Stderr = work, env, os.Stderr
+		c.Dir, c.Env = work, env
 		out, err := c.Output()
+		if e := (*exec.ExitError)(nil); errors.As(err, &e) {
+			if e.ExitCode() == 1 && len(out) == 0 && len(e.Stderr) == 0 {
+				return "", nil // grep without a match, for example
+			}
+			err = fmt.Errorf("%w\n%s", err, e.Stderr)
+		}
 		if err != nil {
 			return "", fmt.Errorf("its check: %w", err)
 		}

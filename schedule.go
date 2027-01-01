@@ -57,12 +57,7 @@ func parseSchedule(text string) ([]job, error) {
 
 // scheduleChanges describes the difference for a message, or "" if only
 // comments or layout changed.
-func scheduleChanges(before, after string) string {
-	a, _ := parseSchedule(before)
-	b, err := parseSchedule(after)
-	if err != nil {
-		return "The schedule has an error, so the last good one stays in use: " + err.Error()
-	}
+func scheduleChanges(a, b []job) string {
 	find := func(list []job, name string) (job, bool) {
 		i := slices.IndexFunc(list, func(j job) bool { return j.Name == name })
 		if i < 0 {

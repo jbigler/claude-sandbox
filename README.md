@@ -178,6 +178,9 @@ back.
 
 **Schedule.** Ask it ("every Monday at 9, …") or edit `work/schedule.toml`. You
 get a message about every change, sent by the gate and not by Claude.
+The manager runs only the last valid schedule that the gate has seen, so a broken
+file changes nothing. A job's `check` may end with exit code 1 and no output, as
+`grep` does without a match; other errors count as a failure.
 
 **Slack instead of Telegram.** Create it with `--no-telegram` and set the secret
 `SLACK_WEBHOOK_URL`. Notifications go to Slack, and you answer with Remote Control.
