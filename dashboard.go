@@ -157,7 +157,7 @@ func refreshDashboard(create bool) error {
 		option{quadlet: fmt.Sprintf("PublishPort=127.0.0.1:%d:%d", dashboardPort, dashboardPort)},
 		envVar("CCS_DASHBOARD_HOSTS", strings.Join(cfg.DashboardHosts, ",")))
 	for _, m := range managers() {
-		// A one-off run in ~/managers/x could write a manager.toml there. Only
+		// A one-off run in a folder next to the managers could write a manager.toml there. Only
 		// you can have made a quadlet.
 		if _, err := os.Stat(quadletFile(m.container())); err != nil {
 			continue

@@ -40,7 +40,8 @@ const managerUsage = `Usage:
   ccs manager remove NAME     keeps its folder
   ccs manager dashboard [stop]
 
-Each manager's folder is ~/managers/NAME.
+Each manager's folder is ~/.local/share/ccs-managers/NAME, or in managers_dir if
+~/.config/ccs/config.toml has one.
 `
 
 //go:embed templates
@@ -135,7 +136,14 @@ func inQuiet(r string, t time.Time) (bool, error) {
 	return n >= x || n < y, nil
 }
 
-func managersDir() string { return filepath.Join(home(), "managers") }
+func managersDir() string {
+	c, err := loadConfig()
+	check(err) // another folder would look as if there were no managers
+	if c.ManagersDir != "" {
+		return expand(c.ManagersDir)
+	}
+	return xdg("XDG_DATA_HOME", ".local/share", "ccs-managers")
+}
 
 type manager string
 

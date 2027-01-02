@@ -158,7 +158,7 @@ It runs as Podman quadlets, `ccs-home` and `ccs-home-gate`, so tools such as
 Arcane can show, start and stop it. ccs rewrites those files at every `start` and update;
 change `manager.toml` instead.
 
-| In `~/managers/home` | |
+| In `~/.local/share/ccs-managers/home` | |
 | --- | --- |
 | `config/manager.toml` | projects, extra domains, quiet hours, summary time, workers, packages, memory |
 | `claude/CLAUDE.md`, `claude/agents/` | your instructions and its agents |
@@ -171,6 +171,10 @@ instructions, agents and hooks it finds in `work/`. Workers are told to read a
 project's `CLAUDE.md` themselves. Edit the others yourself,
 then `ccs manager restart home`; extra domains and quiet hours apply at once. Include
 the folder in your backups, and keep them private: it holds the login.
+
+To keep the managers elsewhere, set `managers_dir = "/mnt/ssd/managers"` in
+`config.toml`. If you already have some, stop them, move their folders there and
+start them again. The disk has to be mounted when they start.
 
 **GitHub.** ccs can't stop a token that may push from pushing to `main` or
 merging; only GitHub can. The safest setup is a second GitHub account for the

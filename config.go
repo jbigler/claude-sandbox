@@ -24,6 +24,7 @@ type Config struct {
 	Ports      []int    `json:"ports,omitempty" toml:"ports,omitempty"`
 	// Names the dashboard may be opened under, besides localhost.
 	DashboardHosts []string            `json:"dashboard_hosts,omitempty" toml:"dashboard_hosts,omitempty"`
+	ManagersDir    string              `json:"managers_dir,omitempty" toml:"managers_dir,omitempty"`
 	Projects       map[string]*Project `json:"projects,omitempty" toml:"projects,omitempty"`
 }
 
@@ -81,6 +82,18 @@ func decodeConfig(text string) (*Config, error) {
 	}
 	if u := md.Undecoded(); len(u) > 0 { // a typo must not silently do nothing
 		return nil, fmt.Errorf("%s: unknown setting %s", configFile(), u[0])
+	}
+	if c.ManagersDir != "" {
+		dir := expand(c.ManagersDir)
+		if !filepath.IsAbs(dir) || strings.Contains(dir, ":") {
+			return nil, fmt.Errorf("%s: bad managers_dir %q (use a full path without ':')", configFile(), c.ManagersDir)
+		}
+		// Every one-off session can change stateDir, so a manager's login can't be there.
+		for _, p := range []string{stateDir(), configDir()} {
+			if d, p := real(dir), real(p); within(d, p) || within(p, d) {
+				return nil, fmt.Errorf("%s: managers_dir %s overlaps %s, which ccs uses for itself", configFile(), c.ManagersDir, contract(p))
+			}
+		}
 	}
 	return c, nil
 }
