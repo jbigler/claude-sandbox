@@ -20,7 +20,7 @@ const (
 )
 
 // What Claude Code loads code or instructions from, shared by every project.
-// Read-only outside `ccs manage`, so one project can't plant something that
+// Read-only outside `ccs setup`, so one project can't plant something that
 // runs in the others. settings.json is here because its hooks run commands.
 var (
 	sharedDirs = []string{"plugins", "skills", "commands", "agents", "rules",
@@ -36,8 +36,18 @@ var (
 	}
 )
 
+// sharedPaths lists everything mounted read-only from the state folder.
+func sharedPaths() []string {
+	shared := slices.Clone(sharedDirs)
+	for f := range sharedFiles {
+		shared = append(shared, f)
+	}
+	slices.Sort(shared)
+	return shared
+}
+
 type session struct {
-	dir         string // project, "" for manage
+	dir         string // project, "" for setup
 	shell, skip bool
 	open        bool
 	allow       []string
@@ -61,7 +71,10 @@ func checkDir(dir string) error {
 		return fmt.Errorf("refusing to open %s; go to a project folder", dir)
 	}
 	exe, _ := os.Executable()
-	for _, p := range []string{stateDir(), configDir(), filepath.Dir(exe), filepath.Join(home(), ".local/share/containers")} {
+	if dir == real(managersDir()) {
+		return fmt.Errorf("refusing to open %s; go to a project folder", dir)
+	}
+	for _, p := range append(managerFolders(), stateDir(), configDir(), filepath.Dir(exe), filepath.Join(home(), ".local/share/containers")) {
 		if p = real(p); within(p, dir) || within(dir, p) {
 			return fmt.Errorf("refusing to open %s: it overlaps %s, which the sandbox must not change", dir, p)
 		}
@@ -73,7 +86,7 @@ func prepareState(state string) error {
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		return err
 	}
-	// Podman follows a symlink on the host, so one left by a manage session
+	// Podman follows a symlink on the host, so one left by a setup session
 	// could mount any host path into the next session.
 	notLink := func(p string) error {
 		if st, err := os.Lstat(p); err == nil && st.Mode()&os.ModeSymlink != 0 {
@@ -108,7 +121,7 @@ func prepareState(state string) error {
 var nameRe = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 func (s *session) podmanArgs(img, state, sockets, memory string, secrets []secret, tty bool, env []string) []string {
-	name, work := "manage", "/workspace"
+	name, work := "setup", "/workspace"
 	if s.dir != "" {
 		name, work = nameRe.ReplaceAllString(filepath.Base(s.dir), "-"), s.dir
 	}
@@ -116,42 +129,20 @@ func (s *session) podmanArgs(img, state, sockets, memory string, secrets []secre
 		memory = "8g"
 	}
 	a := []string{"run", "--rm", "-i",
-		"--name", fmt.Sprintf("ccs-%s-%d", name, os.Getpid()), "--hostname", "ccs",
-		// No network at all: the only way out is the mounted sockets.
-		"--network", "none",
-		"--userns", "keep-id:uid=1000,gid=1000", "--user", "1000:1000",
-		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		// SELinux would block the sockets; a no-op where it isn't in use.
-		"--security-opt", "label=disable",
-		"--pids-limit", "4096", "--memory", memory, "--tz", "local",
-		"-v", sockets + ":" + runDir + ":ro",
-		"-v", state + ":" + chome + "/.claude",
-		"-v", "ccs-mise:" + chome + "/.local/share/mise",
-		"-v", "ccs-cache:" + chome + "/.cache",
-		"-w", work}
+		"--name", fmt.Sprintf("ccs-%s-%d", name, os.Getpid()), "--hostname", "ccs"}
 	if tty {
 		a = append(a, "-t")
 	}
+	o := append(claudeOptions(memory, state, sockets, "ccs", s.dir == "", secrets), workdir(work))
 	if s.dir != "" {
-		a = append(a, "-v", s.dir+":"+s.dir)
-		shared := slices.Clone(sharedDirs)
-		for f := range sharedFiles {
-			shared = append(shared, f)
-		}
-		slices.Sort(shared)
-		for _, f := range shared {
-			a = append(a, "-v", filepath.Join(state, f)+":"+chome+"/.claude/"+f+":ro")
-		}
-		a = append(a, "--tmpfs", chome+"/.claude/"+pluginData+":rw,nosuid,nodev,mode=1777")
+		o = append(o, volume(s.dir, s.dir))
 	}
+	a = append(a, flags(o)...)
 	for _, e := range []string{"TERM", "COLORTERM", "TERM_PROGRAM", "KITTY_WINDOW_ID"} {
 		a = append(a, "-e", e)
 	}
 	for _, e := range env {
 		a = append(a, "-e", e)
-	}
-	for _, x := range secrets {
-		a = append(a, "--secret", x.id+",type=env,target="+x.env)
 	}
 	a = append(a, img)
 	if s.shell {
@@ -166,7 +157,7 @@ func (s *session) podmanArgs(img, state, sockets, memory string, secrets []secre
 }
 
 // seedGitconfig creates the sandbox's git config with your name and email. It
-// is only ever created: after that it belongs to you and `ccs manage`. The host
+// is only ever created: after that it belongs to you and `ccs setup`. The host
 // never reads it, so nothing written there can run on the host.
 func seedGitconfig(state string) error {
 	file := filepath.Join(state, "gitconfig")
@@ -312,7 +303,7 @@ func (s *session) run() (code int, err error) {
 	}
 
 	if s.dir != "" && !s.shell && !loggedIn(state, secrets) {
-		fmt.Fprintln(os.Stderr, "ccs: not logged in yet; `ccs manage` is the best place for that and for settings")
+		fmt.Fprintln(os.Stderr, "ccs: not logged in yet; `ccs setup` is the best place for that and for settings")
 	}
 	cmd := podman(s.podmanArgs(img, state, sockets, cfg.Memory, secrets,
 		isTTY(os.Stdin) && isTTY(os.Stdout), env)...)

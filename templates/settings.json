@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "defaultMode": "auto",
+    "allow": ["Bash(notify *)", "Bash(calendar *)"],
+    "deny": ["Bash(gh pr merge *)"]
+  }
+}

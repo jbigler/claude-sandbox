@@ -1,0 +1,4 @@
+# The name on this manager's commits. Put your own here if you want.
+[user]
+	name = "@NAME@ (ccs manager)"
+	email = @NAME@@ccs.invalid

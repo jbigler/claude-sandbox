@@ -1,0 +1,3 @@
+#!/bin/sh
+# Reads and changes the user's calendars, through the gate.
+exec ccs _calendar "$@"

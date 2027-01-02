@@ -373,7 +373,7 @@ func TestSessionArgs(t *testing.T) {
 		return strings.Join(s.podmanArgs(image, "/st", "/sock", "", []secret{{"T", "ccs.g.T", false}}, false, nil), " ")
 	}
 	normal := line("-p", "hi", "--allow", "x")
-	for _, want := range []string{"--network none", "--cap-drop ALL", "-v /p/my app:/p/my app", ":/run/ccs:ro",
+	for _, want := range []string{"--network none", "--http-proxy=false", "--cap-drop ALL", "-v /p/my app:/p/my app", ":/run/ccs:ro",
 		"/st/settings.json:/home/claude/.claude/settings.json:ro", "/st/gitconfig:/home/claude/.claude/gitconfig:ro", "/st/hooks:/home/claude/.claude/hooks:ro",
 		"/st/plugins:/home/claude/.claude/plugins:ro", "--tmpfs /home/claude/.claude/plugins/data:rw,",
 		"--secret ccs.g.T,type=env,target=T", "--memory 8g"} {

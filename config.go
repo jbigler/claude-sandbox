@@ -17,12 +17,14 @@ import (
 
 // Config is ~/.config/ccs/config.toml. It is never mounted into a container.
 type Config struct {
-	Memory     string              `json:"memory,omitempty" toml:"memory,omitempty"`
-	Packages   []string            `json:"packages,omitempty" toml:"packages,omitempty"`
-	SigningKey string              `json:"signing_key,omitempty" toml:"signing_key,omitempty"`
-	Allow      []string            `json:"allow,omitempty" toml:"allow,omitempty"`
-	Ports      []int               `json:"ports,omitempty" toml:"ports,omitempty"`
-	Projects   map[string]*Project `json:"projects,omitempty" toml:"projects,omitempty"`
+	Memory     string   `json:"memory,omitempty" toml:"memory,omitempty"`
+	Packages   []string `json:"packages,omitempty" toml:"packages,omitempty"`
+	SigningKey string   `json:"signing_key,omitempty" toml:"signing_key,omitempty"`
+	Allow      []string `json:"allow,omitempty" toml:"allow,omitempty"`
+	Ports      []int    `json:"ports,omitempty" toml:"ports,omitempty"`
+	// Names the dashboard may be opened under, besides localhost.
+	DashboardHosts []string            `json:"dashboard_hosts,omitempty" toml:"dashboard_hosts,omitempty"`
+	Projects       map[string]*Project `json:"projects,omitempty" toml:"projects,omitempty"`
 }
 
 // Project settings apply to that folder and everything below it.
@@ -40,16 +42,16 @@ func home() string {
 	return h
 }
 
-func xdg(env, fallback string) string {
+func xdg(env, fallback, name string) string {
 	if d := os.Getenv(env); filepath.IsAbs(d) {
-		return filepath.Join(d, "ccs")
+		return filepath.Join(d, name)
 	}
-	return filepath.Join(home(), fallback, "ccs")
+	return filepath.Join(home(), fallback, name)
 }
 
-func configDir() string  { return xdg("XDG_CONFIG_HOME", ".config") }
-func stateDir() string   { return xdg("XDG_DATA_HOME", ".local/share") }
-func cacheDir() string   { return xdg("XDG_CACHE_HOME", ".cache") }
+func configDir() string  { return xdg("XDG_CONFIG_HOME", ".config", "ccs") }
+func stateDir() string   { return xdg("XDG_DATA_HOME", ".local/share", "ccs") }
+func cacheDir() string   { return xdg("XDG_CACHE_HOME", ".cache", "ccs") }
 func configFile() string { return filepath.Join(configDir(), "config.toml") }
 
 func expand(p string) string {

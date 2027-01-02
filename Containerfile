@@ -9,6 +9,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go ccs.fish ./
+COPY templates ./templates
 ARG SRC_DIR
 RUN CGO_ENABLED=0 go vet ./... \
  && CGO_ENABLED=0 go test ./... \

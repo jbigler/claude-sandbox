@@ -1,0 +1,13 @@
+# Jobs that run on a schedule, in this machine's time zone. The manager edits
+# this file, and you get a message about every change.
+#
+# [[job]]
+# name = "ci"                   lowercase letters, digits and -
+# cron = "*/15 * * * *"         minute hour day month weekday
+# check = "./checks/ci.sh"      optional: start Claude only if this prints something
+# prompt = "Tell the user which build failed and why."
+# send = true                   send Claude's answer to the user
+#
+# Put scripts in /work/checks; you get a message about those too. A check runs
+# in a read-only folder that has only checks/, so write /work/... for the rest.
+# The morning summary is set in manager.toml.

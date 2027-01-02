@@ -1,0 +1,21 @@
+# What managers need on top of the ccs image. Built by `ccs update` and by
+# `ccs manager setup`, only if there is a manager.
+FROM localhost/ccs:latest
+USER root
+# The ccs image sets the session's proxy, which isn't there in a build.
+RUN unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY \
+ && apt-get update && apt-get install -y --no-install-recommends tmux \
+ && rm -rf /var/lib/apt/lists/*
+# Runs the Telegram plugin.
+ARG TARGETARCH
+ARG BUN_VERSION
+RUN set -eux; : "${BUN_VERSION:?}"; unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; \
+    case "${TARGETARCH:-amd64}" in amd64) a=x64-baseline ;; arm64) a=aarch64 ;; *) exit 1 ;; esac; \
+    f="bun-linux-${a}"; cd /tmp; \
+    base="https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}"; \
+    curl -fsSLO "${base}/${f}.zip"; \
+    curl -fsSL "${base}/SHASUMS256.txt" | grep " ${f}.zip\$" | sha256sum -c -; \
+    unzip -q "${f}.zip"; install -m 0755 "${f}/bun" /usr/local/bin/bun; rm -rf "${f}" "${f}.zip"; \
+    bun --version
+COPY --chmod=0755 templates/notify templates/calendar /usr/local/bin/
+USER claude

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ccs managers</title>
+<style>
+:root { color-scheme: light dark; --line: light-dark(#d5d9de, #3a4048); --soft: light-dark(#f5f6f8, #1d2126); --muted: light-dark(#59616b, #a3abb5); --ok: light-dark(#17703b, #6fcf97); --bad: light-dark(#b42318, #ff9d92); }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 75rem; padding: 1.5rem; font: 1rem/1.5 system-ui, sans-serif; background: light-dark(#fff, #14171a); color: light-dark(#1b1f24, #e6e9ed); }
+header { display: flex; justify-content: space-between; align-items: baseline; }
+h1 { font-size: 1.25rem; } h2 { font-size: 1.5rem; margin: 0; } h3 { font-size: 1rem; margin: 1.25rem 0 .5rem; }
+section { border-top: 1px solid var(--line); padding: 1.5rem 0; }
+.title { display: flex; gap: .75rem; align-items: baseline; }
+.ok { color: var(--ok); } .bad { color: var(--bad); } .muted { color: var(--muted); }
+.cols { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); }
+pre { margin: 0; padding: .75rem; max-height: 22rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); border-radius: .375rem; font: .875rem/1.5 ui-monospace, monospace; }
+.job { border: 1px solid var(--line); border-radius: .375rem; padding: .75rem 1rem; margin-bottom: .75rem; }
+.job p { margin: .25rem 0; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.row form { margin: 0; } .row .name { font-weight: 600; margin-right: auto; }
+button { font: inherit; padding: .375rem .75rem; border: 1px solid var(--line); border-radius: .375rem; background: var(--soft); color: inherit; cursor: pointer; }
+a { color: light-dark(#0b57a4, #8ec2ff); } :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+ul { margin: .25rem 0 0; padding-left: 1.25rem; }
+</style>
+<header><h1>ccs managers</h1><a href="/">Refresh</a></header>
+<main>
+{{range $m := .}}
+<section aria-labelledby="m-{{.Name}}">
+  <div class="title"><h2 id="m-{{.Name}}">{{.Name}}</h2>{{if .Running}}<span class="ok">running</span>{{else}}<span class="bad">not running</span>{{end}}</div>
+  {{with .Error}}<p class="bad">{{.}}</p>{{end}}
+  <h3>Jobs</h3>
+  {{range $j := .Jobs}}
+  <article class="job">
+    <div class="row">
+      <span class="name">{{.Name}}</span>
+      <form method="post" action="/job/{{$m.Name}}/{{.Name}}/run"><button aria-label="Run {{.Name}} now">Run now</button></form>
+      {{if .Paused}}<form method="post" action="/job/{{$m.Name}}/{{.Name}}/resume"><button aria-label="Resume {{.Name}}">Resume</button></form>
+      {{else}}<form method="post" action="/job/{{$m.Name}}/{{.Name}}/pause"><button aria-label="Pause {{.Name}}">Pause</button></form>{{end}}
+    </div>
+    <p class="muted">{{if .Paused}}Paused{{else}}Next: {{.Next.Format "Mon 2 Jan 15:04"}}{{end}} ({{.Cron}})</p>
+    <p>{{.Prompt}}</p>
+    {{with .Check}}<p class="muted">Only if this prints something: <code>{{.}}</code></p>{{end}}
+    {{with .Runs}}<details><summary>Recent runs</summary><ul>{{range .}}<li><a href="/log/{{$m.Name}}/{{$j.Name}}/{{.Log}}">{{.Start.Format "Mon 2 Jan 15:04"}}</a> {{if eq .Result "failed"}}<span class="bad">failed</span>{{else}}{{.Result}}{{end}}</li>{{end}}</ul></details>{{end}}
+  </article>
+  {{else}}<p class="muted">No jobs.</p>{{end}}
+  <div class="cols">
+    <div><h3>Tasks</h3><pre tabindex="0">{{.Tasks}}</pre></div>
+    <div><h3>Activities</h3><pre tabindex="0">{{.Activities}}</pre></div>
+    <div><h3>Notes</h3><pre tabindex="0">{{.Notes}}</pre></div>
+  </div>
+</section>
+{{else}}<p>No managers yet. Make one with <code>ccs manager create NAME</code>.</p>{{end}}
+</main>
+</html>

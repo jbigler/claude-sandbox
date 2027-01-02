@@ -1,0 +1,5 @@
+#!/bin/sh
+# Sends the user a message, through the gate.
+[ -n "$*" ] || { echo 'usage: notify "text"' >&2; exit 2; }
+n=$(date +%s%N).txt
+printf '%s\n' "$*" > "/outbox/.$n" && mv "/outbox/.$n" "/outbox/$n" && echo "queued"

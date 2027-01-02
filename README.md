@@ -2,7 +2,8 @@
 
 Run [Claude Code](https://code.claude.com/docs) in a rootless Podman container
 that sees only the current folder and reaches only the domains and host ports
-you allow.
+you allow. It can also run [managers](#managers): named Claudes that run all the
+time, work through tasks and talk to you on Telegram.
 
 ## Install
 
@@ -12,7 +13,7 @@ Needs Linux, rootless Podman and `git`. Go is not needed.
 git clone https://github.com/jbigler/claude-sandbox.git ~/.local/src/claude-sandbox
 cd ~/.local/src/claude-sandbox
 ./install.sh         # compiles ccs in a container; installs ~/.local/bin/ccs and fish completions
-ccs manage           # first run builds the image; then log in and choose settings
+ccs setup            # first run builds the image; then log in and choose settings
 ./check.sh           # optional: test the real container (--full adds Ruby and Rust)
 ```
 
@@ -33,7 +34,7 @@ ccs                              # Claude Code, in auto mode
 ccs -c                           # claude's own options work as usual
 ccs -p "summarise this" < in     # so do pipes
 ccs shell                        # bash in the same sandbox
-ccs manage                       # change settings, CLAUDE.md, plugins, skills
+ccs setup                        # change settings, CLAUDE.md, plugins, skills
 ccs status                       # what this folder can reach
 ccs update                       # latest Claude Code, Node and mise; --full also refreshes Debian
 ```
@@ -111,7 +112,7 @@ Pull requests. `gh` and `git push` use it automatically.
 ### Git
 
 The sandbox has its own Git config, used by every project. It starts with your
-name and email; add the rest of what you want in `ccs manage`, or here:
+name and email; add the rest of what you want in `ccs setup`, or here:
 
 ```sh
 git config --file ~/.local/share/ccs/gitconfig pull.rebase true
@@ -126,6 +127,125 @@ Node and Python are in the image. Others install on start when the project asks
 for them (`.ruby-version`, `rust-toolchain.toml`, `mise.toml`, …) and are kept.
 To start over: `podman volume rm ccs-mise ccs-cache`.
 
+## Managers
+
+A manager is a Claude Code that never stops. It keeps a task list, hands tasks to
+workers, opens pull requests, runs scheduled jobs and tracks things
+for you. You can have several. Each has its own Claude login, secrets, projects,
+instructions and bot, and can't see the others.
+
+Needs systemd. The machine has to stay on: jobs that come due while it is off
+are skipped.
+
+```sh
+ccs manager create home --project you/my-app --project you/other
+ccs manager secret home set GH_TOKEN
+ccs manager setup home           # pairs Telegram, then log in and type /exit
+ccs manager start home           # from now on also at boot
+```
+
+Talk to it on Telegram, in the Claude app or at claude.ai/code (Remote Control),
+or over SSH with `ccs manager attach home`. Ctrl-b then a number switches between
+its screen, tasks, schedule, job logs and a shell; Ctrl-b d leaves.
+
+`ccs manager help` lists the other commands. `ccs manager dashboard` starts a web
+page with every manager's tasks, jobs and logs, at http://127.0.0.1:8470. It has
+no login, so use an SSH tunnel or a private network such as Tailscale, never the
+public internet. Add other names it is opened under to `config.toml`:
+`dashboard_hosts = ["server.example.ts.net"]`.
+
+It runs as Podman quadlets, `ccs-home` and `ccs-home-gate`, so tools such as
+Arcane can show, start and stop it. ccs rewrites those files at every `start` and update;
+change `manager.toml` instead.
+
+| In `~/managers/home` | |
+| --- | --- |
+| `config/manager.toml` | projects, extra domains, quiet hours, summary time, workers, packages, memory |
+| `claude/CLAUDE.md`, `claude/agents/` | your instructions and its agents |
+| `claude/gitconfig` | the name and email on its commits, not copied from yours |
+| `work/` | tasks, activities, notes, schedule, logs and clones |
+| `claude/` | its Claude login and history |
+
+The manager can only change `work/` and its history, and Claude ignores settings,
+instructions, agents and hooks it finds in `work/`. Workers are told to read a
+project's `CLAUDE.md` themselves. Edit the others yourself,
+then `ccs manager restart home`; extra domains and quiet hours apply at once. Include
+the folder in your backups, and keep them private: it holds the login.
+
+**GitHub.** ccs can't stop a token that may push from pushing to `main` or
+merging; only GitHub can. The safest setup is a second GitHub account for the
+manager, invited to just those repositories, with a rule on `main` that needs a
+pull request and your approval. Such rules are free for public repositories and
+need a paid plan for private ones. Without them, only its instructions hold it
+back.
+
+**Schedule.** Ask it ("every Monday at 9, …") or edit `work/schedule.toml`. You
+get a message about every change, also to the scripts in `work/checks/`, sent by
+the gate and not by Claude. A script can still call other files, so read those
+messages.
+The manager runs only the last valid schedule that the gate has seen, so a broken
+file changes nothing. A job's `check` may end with exit code 1 and no output, as
+`grep` does without a match; other errors count as a failure.
+
+**Quiet hours.** Notifications from that time come together when quiet hours are
+over and the summary is due. Telegram answers don't pass through the gate, so for
+those only its instructions keep it quiet.
+
+**Workers.** `ccs manager create` chooses how many workers fit this machine, and
+gives the manager 1 GB plus 2 GB for each. It leaves half of the machine free and
+counts your other managers, but every manager gets at least one worker, even if
+that takes more than half. Choose yourself with `--workers 2`, or change
+`workers` and `memory` in `manager.toml` later, for example after you move the
+manager to another machine. A scheduled job counts as one: it waits up to an hour
+for a free place, before new workers, and can't start workers itself. Each worker has its own Git worktree.
+
+**Slack instead of Telegram.** Create it with `--no-telegram` and set the secret
+`SLACK_WEBHOOK_URL`. Notifications go to Slack, and you answer with Remote Control.
+
+**Tools and packages.** It can install tools with mise, and those stay after a
+restart. Debian packages go in its `manager.toml`, as in `packages = ["libpq-dev"]`;
+`ccs manager restart` then builds an image with them, for this manager only. It
+doesn't use the packages you set for a folder with `ccs package`.
+
+**Calendars.** It can use calendars on a CalDAV server such as Radicale. Add them to
+`manager.toml`, each with its own user, and give each a password:
+
+```toml
+[[calendar]]
+name = "own"                # appointments and to-dos that it may change
+url = "https://dav.example.com/manager/own/"
+user = "manager"
+write = true
+
+[[calendar]]
+name = "personal"           # only to read
+url = "https://dav.example.com/you/personal/"
+user = "viewer"
+```
+
+```sh
+ccs manager secret home set CALENDAR_OWN
+ccs manager secret home set CALENDAR_PERSONAL
+ccs manager restart home
+```
+
+Only the gate has the passwords and it changes nothing in a calendar without
+`write = true`. Claude does read what is in them, also invitations from others. It
+can't change repeating items. `localhost` is the gate itself here, so use the
+server's name or address; `http://` sends the password unencrypted. Claude never
+gets a secret whose name starts with `CALENDAR_`.
+
+**Connectors.** To let it use the Gmail, Calendar, … of its own Claude account,
+add `"mcp-proxy.anthropic.com"` to `allow`. Anyone can email you text that it then
+reads.
+
+**Updates.** Every Sunday at 4:00 ccs rebuilds the image and restarts running
+managers, which continue their conversation. If the build fails, the old version
+keeps running and you get a message.
+
+On a Team or Enterprise plan, an owner has to allow channels (Telegram) and
+Remote Control. All managers on one Claude account share its usage limits.
+
 ## Files
 
 | What | Where |
@@ -134,7 +254,7 @@ To start over: `podman volume rm ccs-mise ccs-cache`.
 | Claude login, history, settings (its `~/.claude`) | `~/.local/share/ccs/` |
 
 Your host `~/.claude` is not used. Settings, `CLAUDE.md`, Git config, plugins, skills,
-agents, commands, rules and hooks are read-only outside `ccs manage`, so one
+agents, commands, rules and hooks are read-only outside `ccs setup`, so one
 project can't plant code that runs in the others. Plugins can write to
 `plugins/data`, but it starts empty each session and isn't saved.
 
@@ -167,6 +287,9 @@ claude → 127.0.0.1:3128 in the container → unix socket → ccs on the host �
 
 - The container has no network. The mounted sockets are the only way out.
 - It never runs as root and has no capabilities.
+- A manager is isolated in the same way, but its proxy runs in a second
+  container, the gate, which Claude can't change. The gate also has the Slack
+  secret and reports changes to the schedule.
 - ccs resolves names itself and refuses private addresses, unless you allowed
   that exact `host:port`.
 
@@ -178,6 +301,8 @@ What it does not protect:
   an allowed domain. GitHub and package registries accept uploads.
 - **Projects from each other, fully.** History, toolchains and user-scope MCP
   servers are shared and writable.
+- **A manager's projects from each other.** They share one container. Give a
+  sensitive project its own manager.
 - **Domain fronting.** ccs sees the requested hostname, not the encrypted
   request, so another site on the same CDN may be reachable.
 
@@ -187,7 +312,7 @@ What it does not protect:
   message itself, for the `ccs allow` command.
 - **A session won't start because of a config entry:** `ccs status` marks the
   bad ones. Running sessions keep the last good rules until you fix the file.
-- **A settings or plugin change isn't saved:** make it in `ccs manage`.
+- **A settings or plugin change isn't saved:** make it in `ccs setup`.
 - **`--skip-permissions` asks for confirmation each time:** accept it once in
-  `ccs --skip-permissions manage`.
+  `ccs --skip-permissions setup`.
 - **A toolchain fails to install:** run `mise install` in `ccs shell`.

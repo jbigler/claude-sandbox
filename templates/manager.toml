@@ -1,0 +1,18 @@
+# The manager "@NAME@". It can read this file but not change it.
+projects = [@PROJECTS@]      # OWNER/REPO on GitHub; cloned at the next restart
+allow = []                # extra domains; applies within seconds
+quiet = "22:00-07:00"     # notifications wait until this ends; "" for never
+summary = "07:00"         # a morning summary, after which held notifications come; "" for none
+packages = []             # Debian packages, such as "libpq-dev"; applies after `ccs manager restart @NAME@`
+telegram = @TELEGRAM@
+remote_control = true     # also in the Claude app and at claude.ai/code
+workers = @WORKERS@               # how many workers and jobs may run at once; applies within seconds
+memory = "@MEMORY@"             # about 1g, plus 2g per worker; applies after `ccs manager restart @NAME@`
+
+# Calendars on a CalDAV server, such as Radicale; applies within seconds. Set each
+# password with `ccs manager secret @NAME@ set CALENDAR_OWN`, then restart.
+# [[calendar]]
+# name = "own"
+# url = "https://dav.example.com/USER/CALENDAR/"   # one calendar, not the server
+# user = "manager"
+# write = true            # without this, it can only read
