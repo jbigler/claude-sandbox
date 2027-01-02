@@ -808,6 +808,18 @@ func TestLiveArgs(t *testing.T) {
 	if got != "--agent manager --setting-sources user --settings "+workerHooks+" --disallowedTools SendMessage --remote-control home --channels plugin:telegram@claude-plugins-official --continue" {
 		t.Error(got)
 	}
+	// Off must also stop Claude Code from turning it on by itself.
+	args := liveArgs("home", &managerConfig{}, false)
+	var settings struct {
+		RemoteControlAtStartup *bool
+		Hooks                  map[string]any
+	}
+	if err := json.Unmarshal([]byte(args[slices.Index(args, "--settings")+1]), &settings); err != nil {
+		t.Fatal(err)
+	}
+	if p := settings.RemoteControlAtStartup; p == nil || *p || len(settings.Hooks) != 3 || slices.Contains(args, "--remote-control") {
+		t.Error(args)
+	}
 }
 
 func TestSetupKeepsItsOldName(t *testing.T) {
