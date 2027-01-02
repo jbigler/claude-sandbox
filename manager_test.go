@@ -100,7 +100,7 @@ func TestManagerFiles(t *testing.T) {
 func TestManagerUnits(t *testing.T) {
 	setHome(t)
 	m := manager("work")
-	secrets := []secret{{env: "GH_TOKEN", id: "ccs.m.work.GH_TOKEN"}, {env: "SLACK_WEBHOOK_URL", id: "ccs.m.work.SLACK_WEBHOOK_URL"}, {env: "TELEGRAM_BOT_TOKEN", id: "ccs.m.work.TELEGRAM_BOT_TOKEN"}}
+	secrets := []secret{{env: "GH_TOKEN", id: "ccs.m.work.GH_TOKEN"}, {env: "SLACK_WEBHOOK_URL", id: "ccs.m.work.SLACK_WEBHOOK_URL"}, {env: "TELEGRAM_BOT_TOKEN", id: "ccs.m.work.TELEGRAM_BOT_TOKEN"}, {env: "CALENDAR_OWN", id: "ccs.m.work.CALENDAR_OWN"}}
 	c := &managerConfig{Memory: "3g", Telegram: true}
 	claude := quadlet("x", "", "", "manager", m.options(c, secrets, false))
 	gate := quadlet("x", "", "", "gate", m.gateOptions(secrets))
@@ -111,10 +111,10 @@ func TestManagerUnits(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, claude)
 		}
 	}
-	if strings.Contains(claude, "SLACK") || strings.Contains(claude, ":/gate") {
+	if strings.Contains(claude, "SLACK") || strings.Contains(claude, "CALENDAR") || strings.Contains(claude, ":/gate") {
 		t.Error("Claude can reach what belongs to the gate")
 	}
-	if strings.Contains(gate, "GH_TOKEN") || strings.Contains(gate, "/claude") || strings.Contains(gate, "Network=none") || !strings.Contains(gate, "/work:/work:ro\n") {
+	if strings.Contains(gate, "GH_TOKEN") || strings.Contains(gate, "/claude") || strings.Contains(gate, "Network=none") || !strings.Contains(gate, "/work:/work:ro\n") || !strings.Contains(gate, "CALENDAR_OWN") {
 		t.Error(gate)
 	}
 	setup := quadlet("x", "", "", "", m.options(c, secrets, true))

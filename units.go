@@ -75,13 +75,14 @@ func (m manager) createDirs() (err error) {
 }
 
 // secretsFor returns the secrets of one of the two containers. Only the gate
-// sends notifications, so Claude never sees the Slack URL.
+// sends notifications and reads calendars, so Claude never sees those secrets.
 func (m manager) secretsFor(gate bool, all []secret) []secret {
 	return slices.DeleteFunc(slices.Clone(all), func(s secret) bool {
+		onlyGate := s.env == "SLACK_WEBHOOK_URL" || strings.HasPrefix(s.env, calendarSecret)
 		if gate {
-			return s.env != "SLACK_WEBHOOK_URL" && s.env != "TELEGRAM_BOT_TOKEN"
+			return !onlyGate && s.env != "TELEGRAM_BOT_TOKEN"
 		}
-		return s.env == "SLACK_WEBHOOK_URL"
+		return onlyGate
 	})
 }
 

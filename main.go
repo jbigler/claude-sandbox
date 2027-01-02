@@ -377,6 +377,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2) // tells Claude Code to refuse
 		}
+	case "_calendar":
+		check(calendarCommand(runDir, args[1:], os.Stdout))
 	case "_dashboard":
 		check(dashboardMain())
 	case "_image":

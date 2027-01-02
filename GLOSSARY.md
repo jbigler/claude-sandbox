@@ -36,6 +36,10 @@ _Avoid_: Execution
 Something you do yourself, which a manager tracks for you.
 _Avoid_: Task, to-do, reminder
 
+**To-do**:
+An activity in a calendar that has no start, and perhaps a day by which it is due.
+_Avoid_: Task
+
 **Project**:
 For a manager, a repository it may work in. For a one-off run, the current folder.
 _Avoid_: Workspace

@@ -343,6 +343,9 @@ func gateMain() error {
 	if err := serve(runDir, p, nil); err != nil {
 		return err
 	}
+	if err := serveCalendars(runDir, newCalendars(func() []calendarConfig { return rules.config().Calendars })); err != nil {
+		return err
+	}
 	g := &gate{rules: rules, work: workMount, state: gateMount, outbox: outboxMount, send: sender(configMount)}
 	var last [3]string // log each error once
 	for ; ; time.Sleep(5 * time.Second) {

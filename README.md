@@ -201,6 +201,33 @@ for a free place, before new workers. Each worker has its own Git worktree.
 **Slack instead of Telegram.** Create it with `--no-telegram` and set the secret
 `SLACK_WEBHOOK_URL`. Notifications go to Slack, and you answer with Remote Control.
 
+**Calendars.** It can use calendars on a CalDAV server such as Radicale. Add them to
+`manager.toml`, each with its own user, and give each a password:
+
+```toml
+[[calendar]]
+name = "own"                # appointments and to-dos that it may change
+url = "https://dav.example.com/manager/own/"
+user = "manager"
+write = true
+
+[[calendar]]
+name = "personal"           # only to read
+url = "https://dav.example.com/you/personal/"
+user = "viewer"
+```
+
+```sh
+ccs manager secret home set CALENDAR_OWN
+ccs manager secret home set CALENDAR_PERSONAL
+ccs manager restart home
+```
+
+Only the gate has the passwords and it changes nothing in a calendar without
+`write = true`. Claude does read what is in them, also invitations from others. It
+can't change repeating items. `localhost` is the gate itself here, so use the
+server's name or address; `http://` sends the password unencrypted.
+
 **Connectors.** To let it use the Gmail, Calendar, … of its own Claude account,
 add `"mcp-proxy.anthropic.com"` to `allow`. Anyone can email you text that it then
 reads.

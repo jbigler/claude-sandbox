@@ -53,14 +53,16 @@ var (
 )
 
 type managerConfig struct {
-	Projects      []string `toml:"projects"`
-	Allow         []string `toml:"allow"`
-	Quiet         string   `toml:"quiet"`
-	Summary       string   `toml:"summary"`
-	Memory        string   `toml:"memory"`
-	Workers       int      `toml:"workers"`
-	Telegram      bool     `toml:"telegram"`
-	RemoteControl bool     `toml:"remote_control"`
+	Projects []string `toml:"projects"`
+	Allow    []string `toml:"allow"`
+	Quiet    string   `toml:"quiet"`
+	Summary  string   `toml:"summary"`
+	Memory   string   `toml:"memory"`
+	Workers  int      `toml:"workers"`
+
+	Calendars     []calendarConfig `toml:"calendar"`
+	Telegram      bool             `toml:"telegram"`
+	RemoteControl bool             `toml:"remote_control"`
 }
 
 func loadManagerConfig(file string) (*managerConfig, error) {
@@ -89,6 +91,9 @@ func parseManagerConfig(text string) (*managerConfig, error) {
 	}
 	if err == nil && c.Summary != "" {
 		_, err = time.Parse("15:04", c.Summary)
+	}
+	if err == nil {
+		err = checkCalendars(c.Calendars)
 	}
 	if err == nil && !memoryRe.MatchString(c.Memory) {
 		err = fmt.Errorf("bad memory %q (use 3g or 2048m)", c.Memory)
@@ -343,6 +348,15 @@ func (m manager) start(verb string) error {
 	}
 	if total, _ := machine(); total > 0 && gigabytes(c.Memory) > total {
 		fmt.Fprintf(os.Stderr, "ccs: memory is %s but this machine has %.1f GB; lower workers and memory in %s\n", c.Memory, total, contract(m.path("config", "manager.toml")))
+	}
+	secrets, err := m.secrets()
+	if err != nil {
+		return err
+	}
+	for _, cal := range c.Calendars {
+		if !slices.ContainsFunc(secrets, func(s secret) bool { return s.env == cal.secret() }) {
+			fmt.Fprintf(os.Stderr, "ccs: calendar %s has no password; run: ccs manager secret %s set %s\n", cal.Name, m, cal.secret())
+		}
 	}
 	if err := ensureManagerImage(); err != nil {
 		return err

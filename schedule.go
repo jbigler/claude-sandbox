@@ -27,7 +27,7 @@ type job struct {
 // key changes when the job's next run has to be worked out again.
 func (j job) key() string { return j.Name + " " + j.Cron }
 
-const summaryPrompt = "Write the user's morning summary in at most 12 short lines: what was finished since yesterday, open pull requests, tasks that are blocked or need a decision, and activities due today. Say so if there is nothing."
+const summaryPrompt = "Write the user's morning summary in at most 15 short lines: what was finished since yesterday, open pull requests, tasks that are blocked or need a decision, and activities due today. If /manager/manager.toml has a calendar, run `calendar list --days 1` and include today's appointments, to-dos that are due or late, and any PROBLEM. Say so if there is nothing."
 
 // summaryJob is the job for `summary` in manager.toml, as schedule.toml text.
 func summaryJob(at string) string {
