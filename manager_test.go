@@ -818,6 +818,37 @@ func TestSetupKeepsItsOldName(t *testing.T) {
 	}
 }
 
+func TestManagersDir(t *testing.T) {
+	h := setHome(t)
+	if got := managersDir(); got != h+"/.local/share/ccs-managers" {
+		t.Error(got)
+	}
+	write(t, configFile(), `managers_dir = "~/ssd/managers"`)
+	if got := manager("home").path("work"); got != h+"/ssd/managers/home/work" {
+		t.Error(got)
+	}
+	os.MkdirAll(stateDir(), 0o700)
+	os.Symlink(stateDir(), h+"/link")
+	for _, bad := range []string{"managers", "/a:b", "~", "~/.local/share/ccs/managers", "~/.local/share", "~/.config/ccs/m", "~/link"} {
+		if _, err := decodeConfig(fmt.Sprintf("managers_dir = %q", bad)); err == nil {
+			t.Error("accepted", bad)
+		}
+	}
+
+	bin := t.TempDir()
+	write(t, bin+"/systemctl", "#!/bin/sh\n")
+	os.Chmod(bin+"/systemctl", 0o755)
+	t.Setenv("PATH", bin)
+	t.Setenv("XDG_DATA_HOME", h+"/50% data")
+	if err := installUpdateTimer(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(h + "/.config/systemd/user/ccs-update.service")
+	if !strings.Contains(string(b), `Environment="XDG_DATA_HOME=`+h+`/50%% data"`) || strings.Contains(string(b), "XDG_CACHE_HOME") {
+		t.Errorf("%s", b)
+	}
+}
+
 // A failed build must leave the quadlet, and so the running version, alone.
 func TestManagerPackages(t *testing.T) {
 	setHome(t)

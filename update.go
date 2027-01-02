@@ -15,8 +15,13 @@ func installUpdateTimer() error {
 		return err
 	}
 	dir := xdg("XDG_CONFIG_HOME", ".config", "systemd/user")
-	if err := writeUnit(filepath.Join(dir, "ccs-update.service"),
-		fmt.Sprintf("[Unit]\nDescription=Update ccs and its managers\n\n[Service]\nType=oneshot\nExecStart=%q _weekly\n", strings.ReplaceAll(exe, "%", "%%"))); err != nil {
+	text := fmt.Sprintf("[Unit]\nDescription=Update ccs and its managers\n\n[Service]\nType=oneshot\nExecStart=%q _weekly\n", exe)
+	for _, v := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
+		if d := os.Getenv(v); d != "" { // systemd may not know it, and ccs would look elsewhere
+			text += fmt.Sprintf("Environment=%q\n", v+"="+d)
+		}
+	}
+	if err := writeUnit(filepath.Join(dir, "ccs-update.service"), strings.ReplaceAll(text, "%", "%%")); err != nil {
 		return err
 	}
 	if err := writeUnit(filepath.Join(dir, "ccs-update.timer"),
