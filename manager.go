@@ -561,6 +561,9 @@ func managerCmd(args []string) error {
 		fmt.Print(managerUsage)
 		return nil
 	}
+	if host, ok := strings.CutPrefix(args[0], "--host="); ok {
+		args = append([]string{"--host", host}, args[1:]...)
+	}
 	if args[0] == "--host" {
 		if len(args) < 3 {
 			return errors.New("usage: ccs manager --host HOST COMMAND...")

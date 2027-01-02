@@ -150,7 +150,8 @@ its screen, tasks, schedule, job logs and a shell; Ctrl-b d leaves.
 
 From another computer with ccs, put `--host` and a name that `ssh` knows first:
 `ccs manager --host laptop attach home`. Every `ccs manager` command works that
-way, as the user you log in as there.
+way, as the user you log in as there. `dashboard` starts it there, so its page
+still needs an SSH tunnel.
 
 `ccs manager help` lists the other commands. `ccs manager dashboard` starts a web
 page with every manager's tasks, jobs and logs, at http://127.0.0.1:8470. It has

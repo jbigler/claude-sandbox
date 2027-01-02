@@ -870,8 +870,17 @@ func TestOnHost(t *testing.T) {
 			t.Errorf("%s: %q, want %q %v", sh, out, want, err)
 		}
 	}
-	if managerCmd([]string{"--host", "laptop"}) == nil {
-		t.Error("no command")
+	os.Remove(bin + "/line")
+	if err := managerCmd([]string{"--host=laptop", "list"}); err != nil {
+		t.Error(err)
+	}
+	if line, _ := os.ReadFile(bin + "/line"); string(line) != "~/.local/bin/ccs manager 'list'" {
+		t.Errorf("--host=: %q", line)
+	}
+	for _, args := range [][]string{{"--host", "laptop"}, {"--host=laptop"}} {
+		if managerCmd(args) == nil {
+			t.Error("no command", args)
+		}
 	}
 }
 

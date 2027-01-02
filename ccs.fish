@@ -39,7 +39,7 @@ complete -c ccs -n '__fish_seen_subcommand_from update' -l full -d 'Also refresh
 set -l manager "__fish_seen_subcommand_from manager"
 set -l actions create setup start stop restart attach shell allow logs list status secret remove dashboard
 complete -c ccs -n "$manager; and not __fish_seen_subcommand_from $actions" -a "$actions"
-complete -c ccs -n "$manager; and __fish_seen_subcommand_from setup start stop restart attach shell allow logs status secret remove" -a '(ccs _complete manager)'
+complete -c ccs -n "$manager; and __fish_seen_subcommand_from setup start stop restart attach shell allow logs status secret remove; and not string match -q -- '--host*' (commandline -opc)" -a '(ccs _complete manager)'
 complete -c ccs -n "$manager; and not __fish_seen_subcommand_from $actions" -l host -x -a '(__fish_print_hostnames)' -d 'On another computer, over SSH'
 complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l project -x -d 'OWNER/REPO on GitHub'
 complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l no-telegram -d 'Without a Telegram bot'
