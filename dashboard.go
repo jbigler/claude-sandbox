@@ -164,7 +164,7 @@ func refreshDashboard(create bool) error {
 		}
 		opts = append(opts, m.mounts(dashMount+"/"+string(m), func(f folder) mode { return f.dashboard })...)
 	}
-	text := quadlet("ccs-dashboard", "ccs dashboard", "", "dashboard", opts)
+	text := quadlet("ccs-dashboard", managerImage, "ccs dashboard", "", "dashboard", opts)
 	if text == string(old) && !create {
 		return nil
 	}

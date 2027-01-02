@@ -44,7 +44,7 @@ func turnLock() (unlock func(), err error) {
 	return func() { f.Close() }, nil
 }
 
-// workerTurns lists the turns of workers, oldest first for those that asked.
+// workerTurns lists the turns of workers.
 func workerTurns() (asked, started []string) {
 	list, _ := os.ReadDir(turnDir)
 	for _, e := range list {

@@ -160,7 +160,7 @@ change `manager.toml` instead.
 
 | In `~/managers/home` | |
 | --- | --- |
-| `config/manager.toml` | projects, extra domains, quiet hours, summary time, workers, memory |
+| `config/manager.toml` | projects, extra domains, quiet hours, summary time, workers, packages, memory |
 | `claude/CLAUDE.md`, `claude/agents/` | your instructions and its agents |
 | `claude/gitconfig` | the name and email on its commits, not copied from yours |
 | `work/` | tasks, activities, notes, schedule, logs and clones |
@@ -196,10 +196,15 @@ gives the manager 1 GB plus 2 GB for each. It leaves half of the machine free an
 counts your other managers. Choose yourself with `--workers 2`, or change
 `workers` and `memory` in `manager.toml` later, for example after you move the
 manager to another machine. A scheduled job counts as one: it waits up to an hour
-for a free place, before new workers. Each worker has its own Git worktree.
+for a free place, before new workers, and can't start workers itself. Each worker has its own Git worktree.
 
 **Slack instead of Telegram.** Create it with `--no-telegram` and set the secret
 `SLACK_WEBHOOK_URL`. Notifications go to Slack, and you answer with Remote Control.
+
+**Tools and packages.** It can install tools with mise, and those stay after a
+restart. Debian packages go in its `manager.toml`, as in `packages = ["libpq-dev"]`;
+`ccs manager restart` then builds an image with them, for this manager only. It
+doesn't use the packages you set for a folder with `ccs package`.
 
 **Calendars.** It can use calendars on a CalDAV server such as Radicale. Add them to
 `manager.toml`, each with its own user, and give each a password:
@@ -226,7 +231,8 @@ ccs manager restart home
 Only the gate has the passwords and it changes nothing in a calendar without
 `write = true`. Claude does read what is in them, also invitations from others. It
 can't change repeating items. `localhost` is the gate itself here, so use the
-server's name or address; `http://` sends the password unencrypted.
+server's name or address; `http://` sends the password unencrypted. Claude never
+gets a secret whose name starts with `CALENDAR_`.
 
 **Connectors.** To let it use the Gmail, Calendar, … of its own Claude account,
 add `"mcp-proxy.anthropic.com"` to `allow`. Anyone can email you text that it then

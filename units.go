@@ -110,10 +110,10 @@ func (m manager) gateOptions(secrets []secret) []option {
 }
 
 // quadlet writes a systemd unit for Podman. "%" is special to systemd.
-func quadlet(name, description, unit, command string, opts []option) string {
+func quadlet(name, img, description, unit, command string, opts []option) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Written by ccs at every start and update; changes are lost.\n[Unit]\nDescription=%s\nStartLimitIntervalSec=0\n%s\n", description, unit)
-	fmt.Fprintf(&b, "[Container]\nImage=%s\nContainerName=%s\nHostName=%s\nExec=%s\n", managerImage, name, name, command)
+	fmt.Fprintf(&b, "[Container]\nImage=%s\nContainerName=%s\nHostName=%s\nExec=%s\n", img, name, name, command)
 	for _, o := range opts {
 		b.WriteString(strings.ReplaceAll(o.quadlet, "%", "%%") + "\n")
 	}
@@ -168,10 +168,14 @@ func (m manager) writeUnits() (changed bool, err error) {
 	if err != nil {
 		return false, err
 	}
+	img, err := m.image(c)
+	if err != nil {
+		return false, err
+	}
 	after := fmt.Sprintf("Wants=%[1]s.service\nAfter=%[1]s.service\n", m.gate())
 	for name, text := range map[string]string{
-		m.gate():      quadlet(m.gate(), "ccs gate for "+string(m), "", "gate", m.gateOptions(secrets)),
-		m.container(): quadlet(m.container(), "ccs manager "+string(m), after, "manager", m.options(c, secrets, false)),
+		m.gate():      quadlet(m.gate(), managerImage, "ccs gate for "+string(m), "", "gate", m.gateOptions(secrets)),
+		m.container(): quadlet(m.container(), img, "ccs manager "+string(m), after, "manager", m.options(c, secrets, false)),
 	} {
 		old, _ := os.ReadFile(quadletFile(name))
 		if string(old) == text {

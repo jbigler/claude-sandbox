@@ -59,6 +59,7 @@ type managerConfig struct {
 	Summary  string   `toml:"summary"`
 	Memory   string   `toml:"memory"`
 	Workers  int      `toml:"workers"`
+	Packages []string `toml:"packages"`
 
 	Calendars     []calendarConfig `toml:"calendar"`
 	Telegram      bool             `toml:"telegram"`
@@ -100,6 +101,9 @@ func parseManagerConfig(text string) (*managerConfig, error) {
 	}
 	if err == nil && (c.Workers < 1 || c.Workers > maxWorkers) {
 		err = fmt.Errorf("bad workers %d (use 1 to %d)", c.Workers, maxWorkers)
+	}
+	for _, p := range c.Packages {
+		err = errors.Join(err, checkPackage(p))
 	}
 	for _, p := range c.Projects {
 		if _, repo, _ := strings.Cut(p, "/"); !repoRe.MatchString(p) || repo == "." || repo == ".." {
@@ -316,13 +320,17 @@ func (m manager) setup() error {
 	if err != nil {
 		return err
 	}
+	img, err := m.image(c)
+	if err != nil {
+		return err
+	}
 	run := func(tty bool, command ...string) error {
 		args := []string{"run", "--rm", "-i", "--name", m.container() + "-setup"}
 		if tty {
 			args = append(args, "-t", "-e", "TERM", "-e", "COLORTERM")
 		}
 		args = append(args, flags(m.options(c, secrets, true))...)
-		return podman(append(append(args, managerImage), command...)...).Run()
+		return podman(append(append(args, img), command...)...).Run()
 	}
 	if c.Telegram {
 		if err := run(false, "bash", "-c", installTelegram); err != nil {
@@ -397,6 +405,7 @@ func (m manager) remove() error {
 	for _, s := range secrets {
 		exec.Command("podman", "secret", "rm", s.id).Run()
 	}
+	pruneManagerImages()
 	exec.Command("podman", "volume", "rm", m.container()+"-mise", m.container()+"-cache").Run()
 	if err := os.Rename(m.path("config", "manager.toml"), m.path("config", "manager.toml.removed")); err != nil {
 		return err

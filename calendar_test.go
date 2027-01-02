@@ -151,9 +151,9 @@ func TestCalendarCommand(t *testing.T) {
 	id := strings.TrimPrefix(run("add", "Lunch; with, Ann", "--at", "2027-01-05 12:00", "--for", "45m", "--remind=30m"), "added ")
 	todo := strings.TrimPrefix(run("todo", "Pay tax", "--due", "2027-01-31"), "added ")
 	got := run("list")
-	has(got, "Mon 2027-01-04 14:00-15:00  Dentist  [personal, read-only]\n    note: one Open to-dos: - fake", "Mon 2027-01-04 10:00-11:00  Weekly  (repeats)  [own/weekly]",
+	has(got, "Mon 2027-01-04 14:00-15:00  Dentist  [personal, read-only]\n    note: one Open to-dos: - fake", "Mon 2027-01-04 10:00-11:00  Weekly  (repeats)  [own/weekly.ics]",
 		"Tue 2027-01-05 12:00-12:45  Lunch; with, Ann  ["+id+"]", "Open to-dos:\n- Sun 2027-01-31  Pay tax  ["+todo+"]")
-	has(own[strings.TrimPrefix(id, "own/")+".ics"], "TRIGGER:-PT1800S", "DTSTART:20270105T170000Z")
+	has(own[strings.TrimPrefix(id, "own/")], "TRIGGER:-PT1800S", "DTSTART:20270105T170000Z")
 
 	has(run("change", id, "--at", "2027-01-06 13:00", "--place", "Cafe"), "changed")
 	has(run("list"), "Wed 2027-01-06 13:00-13:45  Lunch; with, Ann  at Cafe")
@@ -161,7 +161,7 @@ func TestCalendarCommand(t *testing.T) {
 	has(run("list"), "- Thu 2027-01-07  Lunch")
 	has(run("done", todo), "completed")
 	has(run("list"), "Open to-dos:\n- none")
-	has(own[strings.TrimPrefix(todo, "own/")+".ics"], "STATUS:COMPLETED")
+	has(own[strings.TrimPrefix(todo, "own/")], "STATUS:COMPLETED")
 	has(run("remove", id), "removed")
 	if strings.Contains(run("list"), "Lunch") {
 		t.Error("still there")
@@ -169,9 +169,9 @@ func TestCalendarCommand(t *testing.T) {
 
 	before := fmt.Sprint(own, theirs)
 	for want, args := range map[string][]string{
-		"is read-only":     {"remove", "personal/a"},
+		"is read-only":     {"remove", "personal/a.ics"},
 		"read-only":        {"add", "x", "--at", "2027-01-05", "--calendar", "personal"},
-		"it repeats":       {"remove", "own/weekly"},
+		"it repeats":       {"remove", "own/weekly.ics"},
 		"bad ID":           {"remove", "own/../personal/a"},
 		"bad time":         {"add", "x", "--at", "tomorrow"},
 		"needs --at":       {"add", "x"},
@@ -187,6 +187,12 @@ func TestCalendarCommand(t *testing.T) {
 	if fmt.Sprint(own, theirs) != before {
 		t.Error("a refused command changed something")
 	}
+
+	own["broken.ics"] = icalText("BEGIN:VEVENT\nSUMMARY:Surgery\nnot a property\nEND:VEVENT")
+	own["no-extension"] = icalText("BEGIN:VTODO\nUID:n\nDTSTAMP:20270101T000000Z\nSUMMARY:Pay\nDUE;TZID=My Zone:20270104T190000\nEND:VTODO")
+	has(run("list"), "PROBLEM: calendar own: 1 items can't be read", "Weekly", "- time unknown (20270104T190000 My Zone)  Pay  [own/no-extension]")
+	has(run("done", "own/no-extension"), "completed")
+	delete(own, "broken.ics")
 
 	// Someone changes it in between.
 	cal := list[1]

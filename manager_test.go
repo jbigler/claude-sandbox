@@ -89,7 +89,7 @@ func TestManagerFiles(t *testing.T) {
 	if manager("my-app").create(nil) == nil {
 		t.Error("made a manager from someone's project")
 	}
-	for _, bad := range []string{`projects = ["../x"]`, `projects = ["a/.."]`, `projects = ["-x/y"]`, `allow = ["a b"]`, `quiet = "x"`, `summary = "7"`, `workers = 0`, `memory = "3g --privileged"`, `typo = 1`} {
+	for _, bad := range []string{`projects = ["../x"]`, `projects = ["a/.."]`, `projects = ["-x/y"]`, `allow = ["a b"]`, `quiet = "x"`, `summary = "7"`, `workers = 0`, `packages = ["a b"]`, `packages = ["x; id"]`, `memory = "3g --privileged"`, `typo = 1`} {
 		write(t, m.path("config", "manager.toml"), bad)
 		if _, err := m.config(); err == nil {
 			t.Error("accepted", bad)
@@ -102,8 +102,8 @@ func TestManagerUnits(t *testing.T) {
 	m := manager("work")
 	secrets := []secret{{env: "GH_TOKEN", id: "ccs.m.work.GH_TOKEN"}, {env: "SLACK_WEBHOOK_URL", id: "ccs.m.work.SLACK_WEBHOOK_URL"}, {env: "TELEGRAM_BOT_TOKEN", id: "ccs.m.work.TELEGRAM_BOT_TOKEN"}, {env: "CALENDAR_OWN", id: "ccs.m.work.CALENDAR_OWN"}}
 	c := &managerConfig{Memory: "3g", Telegram: true}
-	claude := quadlet("x", "", "", "manager", m.options(c, secrets, false))
-	gate := quadlet("x", "", "", "gate", m.gateOptions(secrets))
+	claude := quadlet("x", "img", "", "", "manager", m.options(c, secrets, false))
+	gate := quadlet("x", "img", "", "", "gate", m.gateOptions(secrets))
 	for _, want := range []string{"Network=none\n", "DropCapability=all\n", "NoNewPrivileges=true\n", "/config:/manager:ro\n", "/sock:/run/ccs:ro\n",
 		"/claude/settings.json:/home/claude/.claude/settings.json:ro\n", "/claude/agents:/home/claude/.claude/agents:ro\n", "/claude/plugins:/home/claude/.claude/plugins:ro\n", "/gate/accepted:/schedule:ro\n", "/paused:/paused:ro\n",
 		"/telegram.json:/telegram/access.json:ro\n", "Secret=ccs.m.work.GH_TOKEN,type=env,target=GH_TOKEN\n", "--memory=3g\n"} {
@@ -117,11 +117,11 @@ func TestManagerUnits(t *testing.T) {
 	if strings.Contains(gate, "GH_TOKEN") || strings.Contains(gate, "/claude") || strings.Contains(gate, "Network=none") || !strings.Contains(gate, "/work:/work:ro\n") || !strings.Contains(gate, "CALENDAR_OWN") {
 		t.Error(gate)
 	}
-	setup := quadlet("x", "", "", "", m.options(c, secrets, true))
+	setup := quadlet("x", "img", "", "", "", m.options(c, secrets, true))
 	if strings.Contains(setup, "settings.json") || !strings.Contains(setup, "Network=none") {
 		t.Error(setup)
 	}
-	if s := quadlet("x", "", "", "", []option{{quadlet: "Volume=/a%h:/b"}}); !strings.Contains(s, "Volume=/a%%h:/b") {
+	if s := quadlet("x", "img", "", "", "", []option{{quadlet: "Volume=/a%h:/b"}}); !strings.Contains(s, "Volume=/a%%h:/b") {
 		t.Error("systemd would expand %h")
 	}
 }
@@ -812,5 +812,56 @@ func TestSetupKeepsItsOldName(t *testing.T) {
 		if s, err := parseSession([]string{name}, "/p"); err != nil || s.dir != "" || len(s.args) != 0 {
 			t.Errorf("%s: %+v %v", name, s, err)
 		}
+	}
+}
+
+// A failed build must leave the quadlet, and so the running version, alone.
+func TestManagerPackages(t *testing.T) {
+	setHome(t)
+	bin := t.TempDir()
+	write(t, bin+"/podman", `#!/bin/sh
+echo "$@" >> `+bin+`/log
+case "$1 $2" in
+"image inspect") echo base1 ;;
+"image exists") exit 1 ;;
+"build -t") cat "$4/Containerfile" >> `+bin+`/log; [ ! -e `+bin+`/fail ] ;;
+"images --filter") echo localhost/ccs-project:old; sed -n 's/^Image=//p' "$XDG_CONFIG_HOME"/containers/systemd/ccs-work.container ;;
+esac
+`)
+	write(t, bin+"/systemctl", "#!/bin/sh\n")
+	os.Chmod(bin+"/podman", 0o755)
+	os.Chmod(bin+"/systemctl", 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	t.Setenv("XDG_CONFIG_HOME", bin+"/config")
+
+	m := manager("work")
+	if err := m.createFiles(nil, false, 1); err != nil {
+		t.Fatal(err)
+	}
+	unit := func() string { b, _ := os.ReadFile(quadletFile(m.container())); return string(b) }
+	set := func(packages string) {
+		b, _ := os.ReadFile(m.path("config", "manager.toml"))
+		write(t, m.path("config", "manager.toml"), strings.Replace(string(b), "packages = []", packages, 1))
+	}
+	if _, err := m.writeUnits(); err != nil || !strings.Contains(unit(), "Image="+managerImage+"\n") {
+		t.Fatal(err, unit())
+	}
+	set(`packages = ["libpq-dev"]`)
+	before := unit()
+	write(t, bin+"/fail", "")
+	if _, err := m.writeUnits(); err == nil || unit() != before {
+		t.Error("changed the quadlet after a failed build", err)
+	}
+	os.Remove(bin + "/fail")
+	if changed, err := m.writeUnits(); err != nil || !changed || !strings.Contains(unit(), "Image=localhost/ccs-project:") {
+		t.Error(changed, err, unit())
+	}
+	if b, _ := os.ReadFile(quadletFile(m.gate())); !strings.Contains(string(b), "Image="+managerImage+"\n") {
+		t.Error("the gate needs no packages")
+	}
+	pruneManagerImages()
+	log, _ := os.ReadFile(bin + "/log")
+	if !strings.Contains(string(log), "FROM base1\n") || !strings.Contains(string(log), "recommends libpq-dev ") || strings.Count(string(log), "rmi ") != 1 || !strings.Contains(string(log), "rmi localhost/ccs-project:old\n") {
+		t.Errorf("%s", log)
 	}
 }

@@ -324,7 +324,9 @@ func runJob(ctx context.Context, state jobState, workers int, j job) (string, er
 	// shortcut: every job gets an hour, make it a setting if one needs longer
 	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
-	c := group(exec.CommandContext(ctx, "claude", append(claudeArgs(), "-p", "--no-session-persistence")...))
+	// No agents: a job has one turn, and theirs wouldn't be counted.
+	c := group(exec.CommandContext(ctx, "claude", append(claudeArgs(), "-p", "--no-session-persistence",
+		"--disallowedTools", "Agent,Task")...))
 	c.Dir, c.Env, c.Stdin = state.work, env, strings.NewReader(prompt)
 	c.Stdout, c.Stderr = r, r
 	runErr := c.Run()

@@ -1,6 +1,7 @@
 ---
 name: worker
 description: Does one task in one project, with tests, on its own branch.
+disallowedTools: Agent, Task
 ---
 
 Do the task you were given, for the project you were given.

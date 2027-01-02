@@ -199,9 +199,15 @@ func projectImage(base string, packages []string) (string, error) {
 	if len(packages) == 0 {
 		return image, nil
 	}
+	return packageImage(base, packages, "ccs.project=1", configFile())
+}
+
+// packageImage adds packages, which come from file, to the image with id base.
+// The label is for removing it later.
+func packageImage(base string, packages []string, label, file string) (string, error) {
 	for _, p := range packages {
 		if err := checkPackage(p); err != nil {
-			return "", fmt.Errorf("%s: %w", configFile(), err)
+			return "", fmt.Errorf("%s: %w", file, err)
 		}
 	}
 	tag := projectTag(base, packages)
@@ -209,7 +215,7 @@ func projectImage(base string, packages []string) (string, error) {
 		return tag, nil
 	}
 	list := strings.Join(packages, " ")
-	fmt.Fprintf(os.Stderr, "ccs: building this project's image with: %s\n", list)
+	fmt.Fprintf(os.Stderr, "ccs: building an image with: %s\n", list)
 	dir, err := os.MkdirTemp("", "ccs-build-")
 	if err != nil {
 		return "", err
@@ -224,15 +230,15 @@ RUN unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY \
  && apt-get install -y --no-install-recommends %s \
  && rm -rf /var/lib/apt/lists/*
 USER claude
-LABEL ccs.project=1
-`, base, list)
+LABEL %s
+`, base, list, label)
 	if err := os.WriteFile(filepath.Join(dir, "Containerfile"), []byte(text), 0o600); err != nil {
 		return "", err
 	}
 	c := podman("build", "-t", tag, dir)
 	c.Stdin, c.Stdout = nil, os.Stderr // stdin and stdout belong to `ccs -p`
 	if err := c.Run(); err != nil {
-		return "", fmt.Errorf("building the project image failed; check \"packages\" in %s: %w", configFile(), err)
+		return "", fmt.Errorf("building the image with them failed; check \"packages\" in %s: %w", file, err)
 	}
 	return tag, nil
 }

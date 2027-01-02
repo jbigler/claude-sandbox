@@ -153,15 +153,21 @@ func (c *calendars) query(cal calendarConfig, filter string) (map[string]*ical.C
 	if err := xml.Unmarshal(b, &answer); err != nil {
 		return nil, fmt.Errorf("calendar %s: that address isn't a calendar: %w", cal.Name, err)
 	}
-	out := map[string]*ical.Calendar{}
+	out, unread := map[string]*ical.Calendar{}, 0
 	for _, r := range answer.Responses {
 		for _, d := range r.Data {
-			if o, err := ical.NewDecoder(strings.NewReader(d)).Decode(); err == nil {
-				out[path.Base(r.Href)] = o
+			o, err := ical.NewDecoder(strings.NewReader(d)).Decode()
+			if err != nil {
+				unread++
+				continue
 			}
+			out[path.Base(r.Href)] = o
 		}
 	}
-	return out, nil
+	if unread > 0 {
+		err = fmt.Errorf("calendar %s: %d items can't be read and are missing below", cal.Name, unread)
+	}
+	return out, err
 }
 
 func text(c *ical.Component, name string) string {
@@ -261,8 +267,12 @@ func todos(o *ical.Calendar) (out []calendarItem) {
 		if s := strings.ToUpper(text(t, ical.PropStatus)); s == "COMPLETED" || s == "CANCELLED" || t.Props.Get(ical.PropCompleted) != nil {
 			continue
 		}
-		due, _ := t.Props.DateTime(ical.PropDue, time.Local)
-		out = append(out, calendarItem{todo: true, title: text(t, ical.PropSummary), note: text(t, ical.PropDescription), repeats: repeats(t),
+		due, err := t.Props.DateTime(ical.PropDue, time.Local)
+		problem := ""
+		if p := t.Props.Get(ical.PropDue); err != nil {
+			problem = strings.TrimSpace(p.Value + " " + p.Params.Get(ical.PropTimezoneID))
+		}
+		out = append(out, calendarItem{todo: true, problem: problem, title: text(t, ical.PropSummary), note: text(t, ical.PropDescription), repeats: repeats(t),
 			allDay: allDay(t.Props.Get(ical.PropDue)), start: due})
 	}
 	return
@@ -279,7 +289,7 @@ func line(s string, most int) string {
 func (e calendarItem) String() string {
 	when := "time unknown"
 	switch {
-	case e.todo && e.start.IsZero():
+	case e.todo && e.start.IsZero() && e.problem == "":
 		when = "no date"
 	case e.start.IsZero():
 		when += " (" + line(e.problem, 80) + ")"
@@ -318,19 +328,18 @@ func (c *calendars) list(from time.Time, days int) string {
 	for _, cal := range c.config() {
 		// A day more on both sides, because times without a zone are the server's.
 		ev, err := c.query(cal, `<C:comp-filter name="VEVENT"><C:time-range start="`+from.AddDate(0, 0, -1).UTC().Format(utc)+`" end="`+to.AddDate(0, 0, 1).UTC().Format(utc)+`"/></C:comp-filter>`)
-		var td map[string]*ical.Calendar
-		if err == nil {
-			td, err = c.query(cal, `<C:comp-filter name="VTODO"/>`)
-		}
 		if err != nil {
 			problems = append(problems, "PROBLEM: "+err.Error())
-			continue
+		}
+		td, err := c.query(cal, `<C:comp-filter name="VTODO"/>`)
+		if err != nil && !slices.Contains(problems, "PROBLEM: "+err.Error()) {
+			problems = append(problems, "PROBLEM: "+err.Error())
 		}
 		label := func(list []calendarItem, file string) []calendarItem {
 			for i := range list {
 				list[i].id = cal.Name + ", read-only"
 				if cal.Write {
-					list[i].id = cal.Name + "/" + strings.TrimSuffix(file, ".ics")
+					list[i].id = cal.Name + "/" + file
 				}
 			}
 			return list
@@ -346,7 +355,7 @@ func (c *calendars) list(from time.Time, days int) string {
 	show := func(list []calendarItem) {
 		slices.SortFunc(list, func(a, b calendarItem) int {
 			// To-dos without a date come last.
-			return cmp.Or(cmp.Compare(b2i(a.todo && a.start.IsZero()), b2i(b.todo && b.start.IsZero())), a.start.Compare(b.start), cmp.Compare(a.title, b.title))
+			return cmp.Or(cmp.Compare(b2i(a.todo && a.start.IsZero() && a.problem == ""), b2i(b.todo && b.start.IsZero() && b.problem == "")), a.start.Compare(b.start), cmp.Compare(a.title, b.title))
 		})
 		for i, e := range list {
 			if i == 200 {
@@ -512,7 +521,7 @@ func (c *calendars) create(kind string, opt map[string]string) (string, error) {
 	if err := c.put(cal, id+".ics", o, item, "If-None-Match", "*"); err != nil {
 		return "", err
 	}
-	return "added " + cal.Name + "/" + id, nil
+	return "added " + cal.Name + "/" + id + ".ics", nil
 }
 
 // edit changes or removes one item. It leaves repeating ones alone: changing
@@ -526,7 +535,6 @@ func (c *calendars) edit(id string, change func(*ical.Component) error) error {
 	if err != nil {
 		return err
 	}
-	file += ".ics"
 	b, head, err := c.call(cal, "GET", file, "", nil)
 	if err != nil {
 		return err

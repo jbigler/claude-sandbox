@@ -69,8 +69,41 @@ func buildManagerImage() error {
 	}
 	newImage := old != "" && old != id()
 	err = refreshUnits(newImage)
+	pruneManagerImages()
 	if newImage {
 		exec.Command("podman", "rmi", old).Run() // fails harmlessly while in use
 	}
 	return err
+}
+
+// image is the shared one, or one with this manager's packages added. Its name
+// changes with both, so the quadlet keeps the old one if a build fails.
+func (m manager) image(c *managerConfig) (string, error) {
+	if len(c.Packages) == 0 {
+		return managerImage, nil
+	}
+	id, err := exec.Command("podman", "image", "inspect", "-f", "{{.Id}}", managerImage).Output()
+	if err != nil {
+		return "", fmt.Errorf("no manager image: %w", err)
+	}
+	return packageImage(strings.TrimSpace(string(id)), c.Packages, "ccs.manager=1", m.path("config", "manager.toml"))
+}
+
+// pruneManagerImages removes those that no quadlet uses.
+func pruneManagerImages() {
+	units := ""
+	files, _ := filepath.Glob(quadletFile("ccs-*"))
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return
+		}
+		units += string(b)
+	}
+	out, _ := exec.Command("podman", "images", "--filter", "label=ccs.manager", "--format", "{{.Repository}}:{{.Tag}}").Output()
+	for _, img := range strings.Fields(string(out)) {
+		if !strings.Contains(units, "Image="+img+"\n") {
+			exec.Command("podman", "rmi", img).Run() // fails harmlessly while in use
+		}
+	}
 }
