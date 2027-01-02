@@ -239,6 +239,22 @@ can't change repeating items. `localhost` is the gate itself here, so use the
 server's name or address; `http://` sends the password unencrypted. Claude never
 gets a secret whose name starts with `CALENDAR_`.
 
+**MCP servers.** Allow the address, keep the token as a secret and use only its name:
+
+```sh
+ccs manager allow home notes.example.com:443     # a private address needs the port
+ccs manager secret home set NOTES_TOKEN
+ccs manager restart home
+ccs manager shell home claude mcp add -s user --transport http notes \
+  https://notes.example.com/mcp --header 'Authorization: Bearer ${NOTES_TOKEN}'
+ccs manager restart home
+```
+
+Claude Code sends nothing for names of well-known credentials, such as `VAULT_TOKEN`
+or `NPM_TOKEN`, so choose another name.
+
+`ccs manager shell home` alone opens bash in there.
+
 **Connectors.** To let it use the Gmail, Calendar, … of its own Claude account,
 add `"mcp-proxy.anthropic.com"` to `allow`. Anyone can email you text that it then
 reads.

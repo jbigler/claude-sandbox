@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"embed"
 	"errors"
 	"fmt"
@@ -34,6 +35,8 @@ const managerUsage = `Usage:
   ccs manager start|restart NAME
   ccs manager stop NAME       until the next start or boot
   ccs manager attach NAME     its screen; Ctrl-b d leaves it running
+  ccs manager shell NAME [COMMAND...]              bash, or one command, in there
+  ccs manager allow NAME [--remove] DOMAIN...      host:443 for a private address
   ccs manager logs NAME [journalctl options]
   ccs manager list
   ccs manager status NAME
@@ -454,6 +457,67 @@ func (m manager) secretCmd(args []string) error {
 	return nil
 }
 
+// allowCmd edits the list in manager.toml, which the gate reads within seconds.
+func (m manager) allowCmd(args []string) error {
+	pos, on := options(args, "--remove")
+	if len(pos) == 0 {
+		return fmt.Errorf("usage: ccs manager allow %s [--remove] DOMAIN...", m)
+	}
+	file := real(m.path("config", "manager.toml"))
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	text := string(b)
+	for _, v := range pos {
+		d, err := cleanDomain(v)
+		if err != nil {
+			return err
+		}
+		c, err := parseManagerConfig(text)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if !toggle(&c.Allow, d, on["--remove"]) {
+			if on["--remove"] {
+				return fmt.Errorf("%s is not set here", d)
+			}
+			continue
+		}
+		// c is now what the file must mean. Edit the text, then prove it.
+		text = editList(text, nil, "allow", d, on["--remove"])
+		if got, err := parseManagerConfig(text); err != nil || fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", c) {
+			return fmt.Errorf("can't safely edit %s for you; please change %q there by hand", file, d)
+		}
+	}
+	if err := replaceFile(file, text, 0o600); err != nil {
+		return err
+	}
+	c, err := parseManagerConfig(text)
+	if err == nil {
+		fmt.Printf("%s may now reach, besides the usual sites: %s\n", m, cmp.Or(strings.Join(c.Allow, ", "), "nothing"))
+	}
+	return err
+}
+
+// exec runs a command in the running manager, and ends ccs with its exit code.
+func (m manager) exec(command ...string) error {
+	if unitState(m.container()) != "active" {
+		return fmt.Errorf("%s isn't running; run: ccs manager start %s", m, m)
+	}
+	args := []string{"exec", "-i"}
+	if isTTY(os.Stdin) && isTTY(os.Stdout) {
+		args = append(args, "-t", "-e", "TERM", "-e", "COLORTERM")
+	}
+	// The image doesn't know every terminal, such as kitty.
+	args = append(args, m.container(), "sh", "-c", `infocmp "$TERM" >/dev/null 2>&1 || export TERM=xterm-256color; exec "$@"`, "sh")
+	err := podman(append(args, command...)...).Run()
+	if e := (*exec.ExitError)(nil); errors.As(err, &e) {
+		os.Exit(e.ExitCode()) // it has said why
+	}
+	return err
+}
+
 func listManagers() {
 	for _, m := range managers() {
 		projects := ""
@@ -494,6 +558,13 @@ func managerCmd(args []string) error {
 	switch args[0] {
 	case "secret":
 		return m.secretCmd(rest)
+	case "allow":
+		return m.allowCmd(rest)
+	case "shell":
+		if len(rest) == 0 {
+			rest = []string{"bash"}
+		}
+		return m.exec(rest...)
 	case "logs":
 		c := exec.Command("journalctl", append([]string{"--user", "-u", m.container(), "-u", m.gate()}, rest...)...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -510,7 +581,7 @@ func managerCmd(args []string) error {
 	case "stop":
 		return systemctl("stop", m.container(), m.gate())
 	case "attach":
-		return podman("exec", "-it", "-e", "TERM", m.container(), "tmux", "attach", "-t", tmuxSession).Run()
+		return m.exec("tmux", "attach", "-t", tmuxSession)
 	case "status":
 		c := exec.Command("systemctl", "--user", "status", "--no-pager", "-n", "5", m.container(), m.gate())
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr

@@ -818,6 +818,35 @@ func TestSetupKeepsItsOldName(t *testing.T) {
 	}
 }
 
+func TestManagerAllow(t *testing.T) {
+	setHome(t)
+	m := manager("work")
+	if err := m.createFiles([]string{"me/app"}, true, 2); err != nil {
+		t.Fatal(err)
+	}
+	file := m.path("config", "manager.toml")
+	before, _ := os.ReadFile(file)
+	list := func() string { c, err := m.config(); return fmt.Sprint(c.Allow, err) }
+	if err := m.allowCmd([]string{"vault.lan:443", "https://a.example.com/mcp", "vault.lan:443"}); err != nil || list() != "[vault.lan:443 a.example.com] <nil>" {
+		t.Error(err, list())
+	}
+	if b, _ := os.ReadFile(file); !strings.Contains(string(b), "# extra domains") {
+		t.Errorf("lost a comment\n%s", b)
+	}
+	if err := m.allowCmd([]string{"bad domain"}); err == nil {
+		t.Error("accepted a bad domain")
+	}
+	if err := m.allowCmd([]string{"--remove", "other.com"}); err == nil {
+		t.Error("removed what wasn't there")
+	}
+	if err := m.allowCmd([]string{"--remove", "vault.lan:443", "a.example.com"}); err != nil {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != string(before) {
+		t.Errorf("changed something else\n%s", b)
+	}
+}
+
 func TestManagersDir(t *testing.T) {
 	h := setHome(t)
 	if got := managersDir(); got != h+"/.local/share/ccs-managers" {

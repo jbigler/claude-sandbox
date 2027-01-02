@@ -20,9 +20,9 @@ complete -c ccs -n $session -l port -x -d 'Open a host port for this run'
 complete -c ccs -n $session -l skip-permissions -d 'Never ask for permission'
 complete -c ccs -n $session -l open-network -d 'Allow every public host'
 
-complete -c ccs -n '__fish_seen_subcommand_from allow port' -l global -d 'For every project'
+complete -c ccs -n '__fish_seen_subcommand_from allow port; and not __fish_seen_subcommand_from manager' -l global -d 'For every project'
 complete -c ccs -n '__fish_seen_subcommand_from allow port' -l remove -d 'Remove instead of add'
-complete -c ccs -n '__fish_seen_subcommand_from allow; and __fish_contains_opt remove' -a '(ccs _complete allow)'
+complete -c ccs -n '__fish_seen_subcommand_from allow; and not __fish_seen_subcommand_from manager; and __fish_contains_opt remove' -a '(ccs _complete allow)'
 complete -c ccs -n '__fish_seen_subcommand_from port; and __fish_contains_opt remove' -a '(ccs _complete port)'
 
 complete -c ccs -n '__fish_seen_subcommand_from secret; and not __fish_seen_subcommand_from set list rm' -a set -d 'Save a secret'
@@ -37,9 +37,9 @@ complete -c ccs -n '__fish_seen_subcommand_from package; and not __fish_seen_sub
 complete -c ccs -n '__fish_seen_subcommand_from update' -l full -d 'Also refresh Debian packages'
 
 set -l manager "__fish_seen_subcommand_from manager"
-set -l actions create setup start stop restart attach logs list status secret remove dashboard
+set -l actions create setup start stop restart attach shell allow logs list status secret remove dashboard
 complete -c ccs -n "$manager; and not __fish_seen_subcommand_from $actions" -a "$actions"
-complete -c ccs -n "$manager; and __fish_seen_subcommand_from setup start stop restart attach logs status secret remove" -a '(ccs _complete manager)'
+complete -c ccs -n "$manager; and __fish_seen_subcommand_from setup start stop restart attach shell allow logs status secret remove" -a '(ccs _complete manager)'
 complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l project -x -d 'OWNER/REPO on GitHub'
 complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l no-telegram -d 'Without a Telegram bot'
 complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l workers -x -d 'How many run at once'
