@@ -375,7 +375,10 @@ func main() {
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2) // tells Claude Code to refuse
+			if slices.Contains(args, "ask") {
+				os.Exit(2) // tells Claude Code to refuse
+			}
+			os.Exit(1)
 		}
 	case "_calendar":
 		check(calendarCommand(runDir, args[1:], os.Stdout))

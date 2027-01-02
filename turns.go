@@ -108,7 +108,11 @@ func workerHook(event string, in io.Reader, workers int) error {
 		}
 		return os.WriteFile(worker, nil, 0o600)
 	case "stop":
-		return os.Remove(worker)
+		// It may stop twice, if another hook lets it continue.
+		if err := os.Remove(worker); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 	return fmt.Errorf("unknown event %q", event)
 }

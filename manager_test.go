@@ -249,6 +249,9 @@ func TestTurns(t *testing.T) {
 	if err := hook("stop", "a"); err != nil {
 		t.Error(err)
 	}
+	if err := hook("stop", "a"); err != nil {
+		t.Error("a second stop would keep the worker running:", err)
+	}
 	done := <-started // next to worker b
 	if hook("ask", "c") == nil {
 		t.Error("a worker, a job and another worker with workers = 2")
@@ -802,7 +805,7 @@ func TestDashboard(t *testing.T) {
 
 func TestLiveArgs(t *testing.T) {
 	got := strings.Join(liveArgs("home", &managerConfig{Telegram: true, RemoteControl: true}, true), " ")
-	if got != "--agent manager --setting-sources user --settings "+workerHooks+" --remote-control home --channels plugin:telegram@claude-plugins-official --continue" {
+	if got != "--agent manager --setting-sources user --settings "+workerHooks+" --disallowedTools SendMessage --remote-control home --channels plugin:telegram@claude-plugins-official --continue" {
 		t.Error(got)
 	}
 }

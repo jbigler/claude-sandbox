@@ -37,6 +37,7 @@ func managerSettings() (*managerConfig, error) {
 }
 
 func supervise() error {
+	os.RemoveAll(turnDir) // from before a restart
 	cfg, err := managerSettings()
 	if err != nil {
 		return err
@@ -138,7 +139,8 @@ func claudeArgs() []string {
 }
 
 func liveArgs(name string, cfg *managerConfig, resume bool) []string {
-	a := append(claudeArgs(), "--settings", workerHooks)
+	// SendMessage would continue a finished worker without taking a turn.
+	a := append(claudeArgs(), "--settings", workerHooks, "--disallowedTools", "SendMessage")
 	if cfg.RemoteControl {
 		a = append(a, "--remote-control", name)
 	}

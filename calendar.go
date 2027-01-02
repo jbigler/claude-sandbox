@@ -184,6 +184,30 @@ func repeats(c *ical.Component) bool {
 	return c.Props.Get(ical.PropRecurrenceRule) != nil || c.Props.Get(ical.PropRecurrenceDates) != nil
 }
 
+var (
+	untilRe = regexp.MustCompile(`(?i)UNTIL=[0-9]{8}(T[0-9]{6})?(;|$)`)
+	// The library can search forever for a time that such a rule never has.
+	stuckRe = regexp.MustCompile(`(?i)FREQ=(SECONDLY|MINUTELY|HOURLY).*;BY(HOUR|MINUTE|SECOND|SETPOS)=|;?BY(HOUR|MINUTE|SECOND|SETPOS)=.*FREQ=(SECONDLY|MINUTELY|HOURLY)`)
+)
+
+// untilUTC is for an UNTIL without a zone: the library takes it for UTC, but it
+// is in the event's zone. A date includes that whole day.
+func untilUTC(s string, loc *time.Location) string {
+	val, semi := strings.CutSuffix(s[len("UNTIL="):], ";")
+	if len(val) == len("20060102") {
+		val += "T235959"
+	}
+	t, err := time.ParseInLocation("20060102T150405", val, loc)
+	if err != nil {
+		return s
+	}
+	out := "UNTIL=" + t.UTC().Format("20060102T150405Z")
+	if semi {
+		out += ";"
+	}
+	return out
+}
+
 // events returns what happens between from and to, with each time that a
 // repeating event does. One it can't understand is returned without a time.
 func events(o *ical.Calendar, from, to time.Time) (out []calendarItem) {
@@ -235,8 +259,12 @@ func events(o *ical.Calendar, from, to time.Time) (out []calendarItem) {
 			}
 			e.Props[name] = one
 		}
+		rule := e.Props.Get(ical.PropRecurrenceRule)
+		if rule != nil {
+			rule.Value = untilRe.ReplaceAllStringFunc(rule.Value, func(s string) string { return untilUTC(s, start.Location()) })
+		}
 		set, err := e.RecurrenceSet(time.Local)
-		if err != nil || set == nil {
+		if err != nil || set == nil || rule != nil && stuckRe.MatchString(rule.Value) {
 			out = append(out, x)
 			continue
 		}
@@ -401,6 +429,19 @@ func parseWhen(s string) (t time.Time, day bool, err error) {
 	return t, false, fmt.Errorf(`bad time %q (use "2027-01-31 14:00" or "2027-01-31")`, s)
 }
 
+// moveAlarms moves reminders that have a time of their own.
+func moveAlarms(c *ical.Component, by time.Duration) {
+	for _, a := range c.Children {
+		p := a.Props.Get(ical.PropTrigger)
+		if p == nil || a.Name != ical.CompAlarm {
+			continue
+		}
+		if t, err := p.DateTime(time.Local); err == nil {
+			p.SetDateTime(t.Add(by).UTC())
+		}
+	}
+}
+
 // apply changes an event or a to-do to what the options say.
 func apply(c *ical.Component, opt map[string]string) error {
 	for name, prop := range map[string]string{"title": ical.PropSummary, "place": ical.PropLocation, "note": ical.PropDescription} {
@@ -415,6 +456,9 @@ func apply(c *ical.Component, opt map[string]string) error {
 		t, day, err := parseWhen(s)
 		if err != nil {
 			return err
+		}
+		if old, err := c.Props.DateTime(ical.PropDue, time.Local); err == nil && !old.IsZero() {
+			moveAlarms(c, t.Sub(old))
 		}
 		setWhen(c, ical.PropDue, t, day)
 		c.Props.Del(ical.PropDateTimeStart) // must not be after it, or of another kind
@@ -433,7 +477,7 @@ func apply(c *ical.Component, opt map[string]string) error {
 		if err := errors.Join(err1, err2); err != nil {
 			return err
 		}
-		length, wasDay := end.Sub(start), day
+		length, wasDay, old := end.Sub(start), day, start
 		if hasAt {
 			var err error
 			if start, day, err = parseWhen(at); err != nil {
@@ -453,6 +497,7 @@ func apply(c *ical.Component, opt map[string]string) error {
 		if day { // whole days, also when the clock changes
 			end = start.AddDate(0, 0, max(1, int((length+12*time.Hour)/(24*time.Hour))))
 		}
+		moveAlarms(c, start.Sub(old))
 		setWhen(c, ical.PropDateTimeStart, start, day)
 		setWhen(c, ical.PropDateTimeEnd, end, day)
 		c.Props.Del(ical.PropDuration)
@@ -528,7 +573,8 @@ func (c *calendars) create(kind string, opt map[string]string) (string, error) {
 // those well needs a choice between one time, the later ones and all of them.
 func (c *calendars) edit(id string, change func(*ical.Component) error) error {
 	name, file, _ := strings.Cut(id, "/")
-	if file == "" || strings.ContainsAny(file, "/?#") || file == "." || file == ".." {
+	plain, err := url.PathUnescape(file) // the server may read %2F as a slash
+	if err != nil || plain == "" || plain == "." || plain == ".." || strings.ContainsAny(plain, `/\`) || strings.ContainsAny(file, "?#") {
 		return fmt.Errorf("bad ID %q; `calendar list` shows them", id)
 	}
 	cal, err := c.writable(name)
@@ -549,7 +595,7 @@ func (c *calendars) edit(id string, change func(*ical.Component) error) error {
 			items = append(items, x)
 		}
 	}
-	if len(items) != 1 || repeats(items[0]) {
+	if len(items) != 1 || repeats(items[0]) || items[0].Props.Get(ical.PropRecurrenceID) != nil {
 		return errors.New("it repeats, so only the user can change it, in their calendar app")
 	}
 	etag := head.Get("ETag")
@@ -649,7 +695,9 @@ func (c *calendars) run(args []string) (string, error) {
 			}
 			x.Props.SetText(ical.PropStatus, "COMPLETED")
 			x.Props.SetDateTime(ical.PropCompleted, c.now().UTC())
-			x.Props.SetText(ical.PropPercentComplete, "100")
+			percent := ical.NewProp(ical.PropPercentComplete)
+			percent.Value = "100"
+			x.Props.Set(percent)
 			return nil
 		})
 	default: // remove

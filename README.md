@@ -193,7 +193,8 @@ those only its instructions keep it quiet.
 
 **Workers.** `ccs manager create` chooses how many workers fit this machine, and
 gives the manager 1 GB plus 2 GB for each. It leaves half of the machine free and
-counts your other managers. Choose yourself with `--workers 2`, or change
+counts your other managers, but every manager gets at least one worker, even if
+that takes more than half. Choose yourself with `--workers 2`, or change
 `workers` and `memory` in `manager.toml` later, for example after you move the
 manager to another machine. A scheduled job counts as one: it waits up to an hour
 for a free place, before new workers, and can't start workers itself. Each worker has its own Git worktree.
