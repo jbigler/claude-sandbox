@@ -847,6 +847,34 @@ func TestManagerAllow(t *testing.T) {
 	}
 }
 
+func TestOnHost(t *testing.T) {
+	bin := t.TempDir()
+	write(t, bin+"/ssh", "#!/bin/sh\n[ \"$1 $2 $3\" = '-T -- laptop' ] && printf '%s' \"$4\" > "+bin+"/line\n")
+	os.Chmod(bin+"/ssh", 0o755)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	args := []string{"shell", "home", "echo", `a 'b' $HOME \ "c"`, "", "*"}
+	if err := managerCmd(append([]string{"--host", "laptop"}, args...)); err != nil {
+		t.Fatal(err)
+	}
+	line, _ := os.ReadFile(bin + "/line")
+	rest, ok := strings.CutPrefix(string(line), "~/.local/bin/ccs manager ")
+	if !ok {
+		t.Fatal(string(line))
+	}
+	for _, sh := range []string{"bash", "fish"} {
+		if _, err := exec.LookPath(sh); err != nil {
+			continue
+		}
+		out, err := exec.Command(sh, "-c", `printf '%s\n' `+rest).Output()
+		if want := strings.Join(args, "\n") + "\n"; err != nil || string(out) != want {
+			t.Errorf("%s: %q, want %q %v", sh, out, want, err)
+		}
+	}
+	if managerCmd([]string{"--host", "laptop"}) == nil {
+		t.Error("no command")
+	}
+}
+
 func TestManagersDir(t *testing.T) {
 	h := setHome(t)
 	if got := managersDir(); got != h+"/.local/share/ccs-managers" {
