@@ -140,7 +140,11 @@ func claudeArgs() []string {
 
 func liveArgs(name string, cfg *managerConfig, resume bool) []string {
 	// SendMessage would continue a finished worker without taking a turn.
-	a := append(claudeArgs(), "--settings", workerHooks, "--disallowedTools", "SendMessage")
+	settings := workerHooks
+	if !cfg.RemoteControl { // Claude Code can also turn it on by itself
+		settings = `{"remoteControlAtStartup":false,` + workerHooks[1:]
+	}
+	a := append(claudeArgs(), "--settings", settings, "--disallowedTools", "SendMessage")
 	if cfg.RemoteControl {
 		a = append(a, "--remote-control", name)
 	}
