@@ -130,8 +130,9 @@ To start over: `podman volume rm ccs-mise ccs-cache`.
 ## Managers
 
 A manager is a Claude Code that never stops. It keeps a task list, hands tasks to
-workers, opens pull requests, runs scheduled jobs and tracks things
-for you. You can have several. Each has its own Claude login, secrets, projects,
+workers, runs scheduled jobs and tracks things for you. It can look after anything:
+email, research, news about a topic, or code, for which it opens pull requests.
+Describe its job in `claude/CLAUDE.md`. You can have several. Each has its own Claude login, secrets, projects,
 instructions and bot, and can't see the others.
 
 Needs systemd. The machine has to stay on: jobs that come due while it is off
