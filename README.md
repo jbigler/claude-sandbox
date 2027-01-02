@@ -242,13 +242,16 @@ gets a secret whose name starts with `CALENDAR_`.
 **MCP servers.** Allow the address, keep the token as a secret and use only its name:
 
 ```sh
-ccs manager allow home vault.example.com:443     # a private address needs the port
-ccs manager secret home set VAULT_TOKEN
+ccs manager allow home notes.example.com:443     # a private address needs the port
+ccs manager secret home set NOTES_TOKEN
 ccs manager restart home
-ccs manager shell home claude mcp add -s user --transport http vault \
-  https://vault.example.com/mcp --header 'Authorization: Bearer ${VAULT_TOKEN}'
+ccs manager shell home claude mcp add -s user --transport http notes \
+  https://notes.example.com/mcp --header 'Authorization: Bearer ${NOTES_TOKEN}'
 ccs manager restart home
 ```
+
+Claude Code sends nothing for names of well-known credentials, such as `VAULT_TOKEN`
+or `NPM_TOKEN`, so choose another name.
 
 `ccs manager shell home` alone opens bash in there.
 
