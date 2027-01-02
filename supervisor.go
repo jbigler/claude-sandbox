@@ -25,7 +25,6 @@ import (
 const (
 	tmuxSession = "manager"
 	heartbeat   = "logs/.heartbeat"
-	keepLogs    = 50 // per job
 )
 
 func notify(text string) {
@@ -60,7 +59,8 @@ func supervise() error {
 		}
 		time.Sleep(time.Second)
 	}
-	endInterrupted(workMount)
+	state := jobStateIn("")
+	state.endInterrupted()
 	go cloneProjects(filepath.Join(workMount, "projects"), "https://github.com/", cfg.Projects, notify)
 
 	tmux := func(args ...string) error {
@@ -79,8 +79,8 @@ func supervise() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
-	s := &scheduler{requests: requestsMount, paused: pausedMount, accepted: scheduleMount, next: map[string]time.Time{}, queue: make(chan job, 50), notify: notify,
-		run: func(ctx context.Context, j job) (string, error) { return runJob(ctx, workMount, scheduleMount, j) }}
+	s := &scheduler{state: state, next: map[string]time.Time{}, queue: make(chan job, 50), notify: notify,
+		run: func(ctx context.Context, j job) (string, error) { return runJob(ctx, state, j) }}
 	go s.runQueue(ctx)
 	for {
 		s.tick(time.Now())
@@ -125,14 +125,6 @@ func cloneProjects(root, base string, projects []string, notify func(string)) {
 			fmt.Fprintf(os.Stderr, "ccs: cloning %s: %v\n", p, err)
 			notify(fmt.Sprintf("Couldn't clone %s. Does GH_TOKEN have access to it? `ccs manager logs` has the details.", p))
 		}
-	}
-}
-
-// endInterrupted marks jobs that were running when the container stopped.
-func endInterrupted(work string) {
-	list, _ := filepath.Glob(filepath.Join(work, "logs", "*", "*-running.log"))
-	for _, l := range list {
-		os.Rename(l, strings.TrimSuffix(l, "running.log")+"failed.log")
 	}
 }
 
@@ -254,46 +246,44 @@ func live(once bool) error {
 }
 
 type scheduler struct {
-	requests, paused string
-	accepted         string // has the schedule that the gate accepted
-	text             string // the schedule last read
-	jobs             []job
-	next             map[string]time.Time
-	queue            chan job // one at a time, to save memory
-	waiting          syncSet
-	failing          map[string]bool
-	run              func(context.Context, job) (string, error)
-	notify           func(string)
+	state   jobState
+	lastErr string
+	jobs    []job
+	next    map[string]time.Time
+	queue   chan job // one at a time, to save memory
+	waiting syncSet
+	failing map[string]bool
+	run     func(context.Context, job) (string, error)
+	notify  func(string)
 }
 
 func (s *scheduler) tick(now time.Time) {
-	if b, err := os.ReadFile(filepath.Join(s.accepted, "schedule.toml")); err == nil && string(b) != s.text {
-		s.text = string(b)
-		jobs, err := parseSchedule(s.text)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "ccs: schedule.toml:", err)
-		} else {
-			s.jobs = jobs
-			next := map[string]time.Time{}
-			for _, j := range jobs {
-				if next[j.key()] = s.next[j.key()]; next[j.key()].IsZero() {
-					next[j.key()] = j.sched.Next(now)
-				}
-			}
-			s.next = next
+	_, jobs, err := s.state.schedule()
+	if err != nil { // keep the jobs it has
+		if err.Error() != s.lastErr {
+			fmt.Fprintln(os.Stderr, "ccs: no schedule from the gate:", err)
 		}
+		s.lastErr = err.Error()
+	} else {
+		s.jobs, s.lastErr = jobs, ""
+		next := map[string]time.Time{}
+		for _, j := range jobs {
+			if next[j.key()] = s.next[j.key()]; next[j.key()].IsZero() {
+				next[j.key()] = j.sched.Next(now)
+			}
+		}
+		s.next = next
 	}
 	for _, j := range s.jobs {
 		due := false
 		if !now.Before(s.next[j.key()]) {
 			s.next[j.key()] = j.sched.Next(now)
-			_, err := os.Lstat(filepath.Join(s.paused, j.Name))
-			due = err != nil
+			due = !s.state.isPaused(j.Name)
 		}
 		if !s.waiting.add(j.Name) {
 			continue // a request stays until this run is done
 		}
-		if asked := os.Remove(filepath.Join(s.requests, j.Name)) == nil; asked || due {
+		if asked := s.state.takeRequest(j.Name); asked || due {
 			select {
 			case s.queue <- j:
 				continue
@@ -356,8 +346,8 @@ func group(c *exec.Cmd) *exec.Cmd {
 }
 
 // runJob returns what Claude answered, or "" if the check had nothing. The
-// check runs in accepted, which has the scripts that the gate reported.
-func runJob(ctx context.Context, work, accepted string, j job) (string, error) {
+// check runs in the accepted folder, which has the scripts that the gate reported.
+func runJob(ctx context.Context, state jobState, j job) (string, error) {
 	// Without the token a job can't start a second copy of the Telegram bot,
 	// which would take the messages away from the manager.
 	env := slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "TELEGRAM_BOT_TOKEN=") })
@@ -366,7 +356,7 @@ func runJob(ctx context.Context, work, accepted string, j job) (string, error) {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		c := group(exec.CommandContext(ctx, "bash", "-c", j.Check))
-		c.Dir, c.Env = accepted, env
+		c.Dir, c.Env = state.accepted, env
 		out, err := c.Output()
 		if e := (*exec.ExitError)(nil); errors.As(err, &e) {
 			if e.ExitCode() == 1 && len(out) == 0 && len(e.Stderr) == 0 {
@@ -387,12 +377,7 @@ func runJob(ctx context.Context, work, accepted string, j job) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(work, "logs", j.Name)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	base := filepath.Join(dir, time.Now().Format("20060102-150405"))
-	f, err := os.Create(base + "-running.log")
+	r, err := state.startRun(j.Name)
 	if err != nil {
 		return "", err
 	}
@@ -400,25 +385,15 @@ func runJob(ctx context.Context, work, accepted string, j job) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Hour)
 	defer cancel()
 	c := group(exec.CommandContext(ctx, "claude", append(claudeArgs(), "-p", "--no-session-persistence")...))
-	c.Dir, c.Env, c.Stdin = work, env, strings.NewReader(prompt)
-	c.Stdout, c.Stderr = f, f
+	c.Dir, c.Env, c.Stdin = state.work, env, strings.NewReader(prompt)
+	c.Stdout, c.Stderr = r, r
 	runErr := c.Run()
-	f.Close()
-	out, err := os.ReadFile(f.Name())
+	out, err := r.finish(runErr == nil)
 	if err != nil {
 		return "", err
 	}
-	result := "-ok.log"
 	if runErr != nil {
-		result = "-failed.log"
-		tail := strings.TrimSpace(string(out[max(0, len(out)-500):]))
-		runErr = fmt.Errorf("%w\n%s", runErr, tail)
+		runErr = fmt.Errorf("%w\n%s", runErr, strings.TrimSpace(out[max(0, len(out)-500):]))
 	}
-	os.Rename(f.Name(), base+result)
-	if list, _ := filepath.Glob(filepath.Join(dir, "*.log")); len(list) > keepLogs {
-		for _, l := range list[:len(list)-keepLogs] {
-			os.Remove(l)
-		}
-	}
-	return string(out), runErr
+	return out, runErr
 }

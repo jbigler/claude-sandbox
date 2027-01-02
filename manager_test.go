@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -278,11 +279,69 @@ func TestScripts(t *testing.T) {
 	step("Removed script checks/ci.sh", "")
 }
 
+func testJobs(t *testing.T) jobState {
+	s := jobStateIn(t.TempDir())
+	for _, d := range []string{s.work, s.requests, s.paused, s.accepted} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+func TestJobRuns(t *testing.T) {
+	s := testJobs(t)
+	results := func() string {
+		out := ""
+		for _, r := range s.runs("a", 10) {
+			out += r.Result + " "
+		}
+		return out
+	}
+	// Started in the past, because a name has the time in seconds.
+	write(t, s.work+"/logs/a/20270104-070000-ok.log", "old")
+	write(t, s.work+"/logs/a/notes.log", "not a run")
+	r, err := s.startRun("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.WriteString("hello")
+	if got := results(); got != "running ok " && got != "ok running " {
+		t.Error(got)
+	}
+	if out, err := r.finish(true); out != "hello" || err != nil {
+		t.Error(out, err)
+	}
+	log := filepath.Base(r.name(runOK))
+	if out, err := s.log("a", log); out != "hello" || err != nil {
+		t.Error(out, err)
+	}
+	if _, err := s.log("a", "../../secret"); err == nil {
+		t.Error("read outside the logs")
+	}
+	os.RemoveAll(s.work + "/logs/a")
+	s.startRun("a")
+	s.endInterrupted()
+	if got := results(); got != "failed " {
+		t.Error("after a stop:", got)
+	}
+	for i := range keepRuns + 5 {
+		write(t, fmt.Sprintf("%s/logs/a/20200101-0000%02d-ok.log", s.work, i), "")
+	}
+	r, _ = s.startRun("a")
+	r.finish(false)
+	if got := len(s.runs("a", 999)); got != keepRuns {
+		t.Error("kept", got)
+	}
+}
+
 func TestScheduler(t *testing.T) {
-	d := t.TempDir()
-	s := &scheduler{accepted: d, requests: t.TempDir(), paused: t.TempDir(), next: map[string]time.Time{}, queue: make(chan job, 9)}
-	file := filepath.Join(d, "schedule.toml")
-	write(t, file, "[[job]]\nname=\"a\"\ncron=\"0 7 * * *\"\nprompt=\"p\"\n")
+	state := testJobs(t)
+	s := &scheduler{state: state, next: map[string]time.Time{}, queue: make(chan job, 9)}
+	s.tick(at("2027-01-04 06:00")) // the gate hasn't accepted one yet
+	if err := state.accept("[[job]]\nname=\"a\"\ncron=\"0 7 * * *\"\nprompt=\"p\"\n"); err != nil {
+		t.Fatal(err)
+	}
 	runs := func(now string, want int) {
 		t.Helper()
 		s.tick(at(now))
@@ -297,17 +356,17 @@ func TestScheduler(t *testing.T) {
 	runs("2027-01-04 07:00", 1)
 	runs("2027-01-04 07:01", 0)
 	runs("2027-01-05 07:00", 1)
-	write(t, s.requests+"/a", "")
+	state.request("a")
 	runs("2027-01-05 08:00", 1)
 	runs("2027-01-05 08:01", 0)
-	write(t, s.paused+"/a", "")
+	state.pause("a")
 	runs("2027-01-06 07:00", 0)
-	write(t, s.requests+"/a", "")
+	state.request("a")
 	runs("2027-01-06 08:00", 1)
-	os.Remove(s.paused + "/a")
+	state.resume("a")
 	s.waiting.add("a")
 	runs("2027-01-07 07:00", 0) // the previous run isn't done
-	write(t, s.requests+"/a", "")
+	state.request("a")
 	runs("2027-01-07 07:01", 0)
 	s.waiting.remove("a")
 	runs("2027-01-07 07:02", 1) // what was asked during that run
@@ -391,7 +450,8 @@ func TestUpdateRefreshesUnits(t *testing.T) {
 }
 
 func TestRunJob(t *testing.T) {
-	bin, work, accepted := t.TempDir(), t.TempDir(), t.TempDir()
+	bin, state := t.TempDir(), testJobs(t)
+	work, accepted := state.work, state.accepted
 	old := turnDir
 	turnDir = t.TempDir()
 	defer func() { turnDir = old }()
@@ -399,7 +459,7 @@ func TestRunJob(t *testing.T) {
 	os.Chmod(bin+"/claude", 0o700)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("TELEGRAM_BOT_TOKEN", "secret")
-	run := func(j job) (string, error) { j.Name = "a"; return runJob(context.Background(), work, accepted, j) }
+	run := func(j job) (string, error) { j.Name = "a"; return runJob(context.Background(), state, j) }
 	if out, err := run(job{Prompt: "hi"}); err != nil || out != "hitoken=\n" {
 		t.Errorf("%q %v", out, err)
 	}
@@ -543,9 +603,8 @@ func TestGateAcceptsSchedule(t *testing.T) {
 			os.Remove(l)
 		}
 		b, _ := os.ReadFile(d + "/accepted/schedule.toml")
-		_, err := os.Stat(d + "/accepted/" + rejectedFile)
-		if broken := i == 1 || i == 2; broken != (err == nil) {
-			t.Errorf("step %d: the dashboard would say broken: %v", i, err == nil)
+		if why := (jobState{accepted: d + "/accepted"}).rejection(); (i == 1 || i == 2) != (why != "") {
+			t.Errorf("step %d: the dashboard would say %q", i, why)
 		}
 		if (c.told == "") != (told == "") || !strings.Contains(told, c.told) || string(b) != c.accepted {
 			t.Errorf("step %d: told %q, accepted %q", i, told, b)
@@ -575,15 +634,6 @@ func TestClone(t *testing.T) {
 	clone()
 	if _, err := os.Stat(root + "/me/app/mine"); err != nil {
 		t.Error("cloned over existing work")
-	}
-}
-
-func TestInterruptedJobs(t *testing.T) {
-	d := t.TempDir()
-	write(t, d+"/logs/a/20270104-070000-running.log", "")
-	endInterrupted(d)
-	if _, err := os.Stat(d + "/logs/a/20270104-070000-failed.log"); err != nil {
-		t.Error(err)
 	}
 }
 
@@ -697,6 +747,11 @@ func TestDashboard(t *testing.T) {
 		if w := do("POST", "/job/home/a/"+c.action); w.Code != 303 || has(c.file) != c.want {
 			t.Error(c.action, w.Code)
 		}
+	}
+	// The button reaches the scheduler.
+	sch := &scheduler{state: jobStateIn(d + "/home"), next: map[string]time.Time{}, queue: make(chan job, 9)}
+	if sch.tick(at("2027-01-04 08:00")); len(sch.queue) != 1 {
+		t.Error("the scheduler didn't see the request")
 	}
 	if do("POST", "/job/nobody/a/run").Code != 404 || do("POST", "/job/home/a/delete").Code != 404 || do("GET", "/job/home/a/run").Code == 303 {
 		t.Error("accepted a bad request")

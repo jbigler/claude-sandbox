@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,20 +16,17 @@ import (
 // The dashboard shows every manager. It reads files that Claude writes, so it
 // treats them as untrusted, and it can only leave requests: run, pause, resume.
 
-var logRe = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-(ok|failed|running)\.log$`)
-
 type dashboard struct {
-	dir   string   // has NAME/work, /requests, /paused and /schedule
+	dir   string   // has a folder per manager
 	hosts []string // allowed Host names besides the loopback ones
 	page  *template.Template
 }
 
-type runView struct{ File, When, Result string }
 type jobView struct {
 	job
-	Next   string
+	Next   time.Time
 	Paused bool
-	Runs   []runView
+	Runs   []jobRun
 }
 type managerView struct {
 	Name                     string
@@ -51,46 +47,18 @@ func (d *dashboard) managers(now time.Time) (out []managerView) {
 		m.Tasks, _ = readIn(work, "tasks.md")
 		m.Activities, _ = readIn(work, "activities.md")
 		m.Notes, _ = readIn(work, "notes.md")
-		schedule := filepath.Join(d.dir, m.Name, "schedule")
-		m.Error, _ = readIn(schedule, rejectedFile)
-		accepted, _ := readIn(schedule, "schedule.toml")
-		jobs, _ := parseSchedule(accepted) // checked by the gate
+		state := d.jobs(m.Name)
+		m.Error = state.rejection()
+		_, jobs, _ := state.schedule() // none yet if the gate hasn't started
 		for _, j := range jobs {
-			v := jobView{job: j, Next: j.sched.Next(now).Format("Mon 2 Jan 15:04")}
-			_, err := os.Lstat(filepath.Join(d.dir, m.Name, "paused", j.Name))
-			v.Paused = err == nil
-			v.Runs = runs(work, j.Name)
-			m.Jobs = append(m.Jobs, v)
+			m.Jobs = append(m.Jobs, jobView{j, j.sched.Next(now), state.isPaused(j.Name), state.runs(j.Name, 10)})
 		}
 		out = append(out, m)
 	}
 	return
 }
 
-func runs(work, job string) (out []runView) {
-	r, err := os.OpenRoot(work)
-	if err != nil {
-		return nil
-	}
-	defer r.Close()
-	f, err := r.Open(filepath.Join("logs", job))
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	names, _ := f.Readdirnames(-1)
-	slices.Sort(names)
-	slices.Reverse(names)
-	for _, n := range names {
-		if logRe.MatchString(n) && len(out) < 10 {
-			t, err := time.Parse("20060102-150405", n[:15])
-			if err == nil {
-				out = append(out, runView{n, t.Format("Mon 2 Jan 15:04"), strings.TrimSuffix(n[16:], ".log")})
-			}
-		}
-	}
-	return
-}
+func (d *dashboard) jobs(manager string) jobState { return jobStateIn(filepath.Join(d.dir, manager)) }
 
 // known reports whether name is a mounted manager, so a path can't be made up.
 func (d *dashboard) known(name string) bool {
@@ -108,11 +76,11 @@ func (d *dashboard) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /log/{manager}/{job}/{file}", func(w http.ResponseWriter, r *http.Request) {
 		m, j, f := r.PathValue("manager"), r.PathValue("job"), r.PathValue("file")
-		if !d.known(m) || !jobRe.MatchString(j) || !logRe.MatchString(f) {
+		if !d.known(m) {
 			http.NotFound(w, r)
 			return
 		}
-		text, err := readIn(filepath.Join(d.dir, m, "work"), filepath.Join("logs", j, f))
+		text, err := d.jobs(m).log(j, f)
 		if err != nil {
 			http.NotFound(w, r)
 			return
@@ -126,17 +94,15 @@ func (d *dashboard) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		paused := filepath.Join(d.dir, m, "paused", j)
+		state := d.jobs(m)
 		var err error
 		switch r.PathValue("action") {
 		case "run":
-			err = touch(filepath.Join(d.dir, m, "requests", j))
+			err = state.request(j)
 		case "pause":
-			err = touch(paused)
+			err = state.pause(j)
 		case "resume":
-			if err = os.Remove(paused); os.IsNotExist(err) {
-				err = nil
-			}
+			err = state.resume(j)
 		default:
 			http.NotFound(w, r)
 			return
@@ -167,18 +133,6 @@ func (d *dashboard) handler() http.Handler {
 		h.Set("Cache-Control", "no-store")
 		safe.ServeHTTP(w, r)
 	})
-}
-
-// touch creates an empty file and doesn't follow a link that Claude left there.
-func touch(file string) error {
-	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if os.IsExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return f.Close()
 }
 
 func newDashboard(dir string, hosts []string) *dashboard {

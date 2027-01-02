@@ -37,10 +37,10 @@ ul { margin: .25rem 0 0; padding-left: 1.25rem; }
       {{if .Paused}}<form method="post" action="/job/{{$m.Name}}/{{.Name}}/resume"><button aria-label="Resume {{.Name}}">Resume</button></form>
       {{else}}<form method="post" action="/job/{{$m.Name}}/{{.Name}}/pause"><button aria-label="Pause {{.Name}}">Pause</button></form>{{end}}
     </div>
-    <p class="muted">{{if .Paused}}Paused{{else}}Next: {{.Next}}{{end}} ({{.Cron}})</p>
+    <p class="muted">{{if .Paused}}Paused{{else}}Next: {{.Next.Format "Mon 2 Jan 15:04"}}{{end}} ({{.Cron}})</p>
     <p>{{.Prompt}}</p>
     {{with .Check}}<p class="muted">Only if this prints something: <code>{{.}}</code></p>{{end}}
-    {{with .Runs}}<details><summary>Recent runs</summary><ul>{{range .}}<li><a href="/log/{{$m.Name}}/{{$j.Name}}/{{.File}}">{{.When}}</a> {{if eq .Result "failed"}}<span class="bad">failed</span>{{else}}{{.Result}}{{end}}</li>{{end}}</ul></details>{{end}}
+    {{with .Runs}}<details><summary>Recent runs</summary><ul>{{range .}}<li><a href="/log/{{$m.Name}}/{{$j.Name}}/{{.Log}}">{{.Start.Format "Mon 2 Jan 15:04"}}</a> {{if eq .Result "failed"}}<span class="bad">failed</span>{{else}}{{.Result}}{{end}}</li>{{end}}</ul></details>{{end}}
   </article>
   {{else}}<p class="muted">No jobs.</p>{{end}}
   <div class="cols">

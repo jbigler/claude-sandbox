@@ -28,6 +28,10 @@ _Avoid_: Ticket, to-do
 Something a manager runs on a schedule.
 _Avoid_: Cron, scheduled task
 
+**Run**:
+One time that a job ran, with its result and its log.
+_Avoid_: Execution
+
 **Activity**:
 Something you do yourself, which a manager tracks for you.
 _Avoid_: Task, to-do, reminder

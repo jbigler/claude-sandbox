@@ -98,24 +98,15 @@ func (g *gateRules) rules() []rule {
 }
 
 type gate struct {
-	rules    *gateRules
-	work     string // has schedule.toml and checks/, written by Claude
-	state    string // only the gate can write here
-	outbox   string
-	send     func(string) (rest string, err error)
-	rejected string // the schedule last reported as broken
+	rules  *gateRules
+	work   string // has schedule.toml and checks/, written by Claude
+	state  string // only the gate can write here
+	outbox string
+	send   func(string) (rest string, err error)
 }
-
-// rejectedFile has the reason while a schedule isn't accepted.
-const rejectedFile = "rejected"
 
 // tell queues a message of the gate's own, which Claude can't change.
 func (g *gate) tell(text string) error { return queueMessage(filepath.Join(g.state, "queue"), text) }
-
-// accept replaces one file that the manager runs.
-func (g *gate) accept(name, text string, mode os.FileMode) error {
-	return replaceFile(filepath.Join(g.state, "accepted", name), text, mode)
-}
 
 // watchSchedule reports every change to the schedule and then accepts it. The
 // manager runs only the accepted copy, which Claude can't write, so a job can't
@@ -126,38 +117,31 @@ func (g *gate) watchSchedule() error {
 		text = "" // deleted, or not a file
 	}
 	text += summaryJob(g.rules.config().Summary)
-	old, err := os.ReadFile(filepath.Join(g.state, "accepted", "schedule.toml"))
+	state := jobState{accepted: filepath.Join(g.state, "accepted")}
+	old, before, err := state.schedule()
 	first := errors.Is(err, fs.ErrNotExist)
 	if err != nil && !first {
 		return err
 	}
-	reason := filepath.Join(g.state, "accepted", rejectedFile)
 	after, err := parseSchedule(text)
 	if err != nil {
-		if text == g.rejected {
-			return nil
-		}
-		g.rejected = text
 		msg := "schedule.toml has an error, so the last good schedule stays in use: " + err.Error()
-		return errors.Join(g.tell(msg), os.WriteFile(reason, []byte(msg), 0o600))
+		if msg == state.rejection() {
+			return nil // told already, maybe before a restart
+		}
+		return errors.Join(g.tell(msg), state.reject(msg))
 	}
-	g.rejected = ""
-	os.Remove(reason)
-	if text == string(old) && !first {
+	if text == old && !first && state.rejection() == "" {
 		return nil
 	}
 	if !first {
-		before, err := parseSchedule(string(old))
-		if err != nil {
-			return err
-		}
 		if msg := scheduleChanges(before, after); msg != "" {
 			if err := g.tell(msg); err != nil {
 				return err
 			}
 		}
 	}
-	return g.accept("schedule.toml", text, 0o600)
+	return state.accept(text)
 }
 
 var scriptRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,60}$`)
@@ -215,7 +199,7 @@ func (g *gate) watchScripts() error {
 		if err := g.tell(msg + ":\n" + shown); err != nil {
 			return err
 		}
-		if err := g.accept(name, text, 0o700); err != nil {
+		if err := replaceFile(file, text, 0o700); err != nil {
 			return err
 		}
 	}
