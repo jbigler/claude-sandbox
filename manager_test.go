@@ -124,6 +124,37 @@ func TestManagerUnits(t *testing.T) {
 	}
 }
 
+// Written out on purpose: a change here is a change to who may write what.
+func TestFolderAccess(t *testing.T) {
+	setHome(t)
+	m := manager("w")
+	show := func(opts []option) string {
+		var out []string
+		for _, f := range flags(opts) {
+			if p, ok := strings.CutPrefix(f, m.path()+"/"); ok && !strings.HasPrefix(p, "claude/") {
+				out = append(out, p)
+			}
+		}
+		slices.Sort(out)
+		return strings.Join(out, " ")
+	}
+	for _, c := range []struct{ got, want string }{
+		{show(m.options(&managerConfig{}, nil, false)), "claude:/home/claude/.claude config:/manager:ro gate/accepted:/schedule:ro outbox:/outbox paused:/paused:ro requests:/requests sock:/run/ccs:ro work:/work"},
+		{show(m.gateOptions(nil)), "config:/manager:ro gate:/gate outbox:/outbox sock:/run/ccs work:/work:ro"},
+		{show(m.mounts("/managers/w", func(f folder) mode { return f.dashboard })), "gate/accepted:/managers/w/schedule:ro paused:/managers/w/paused requests:/managers/w/requests work:/managers/w/work:ro"},
+	} {
+		if c.got != c.want {
+			t.Errorf("got  %s\nwant %s", c.got, c.want)
+		}
+	}
+	// Both forms of every option must exist, or setup and quadlets differ.
+	for _, o := range m.options(&managerConfig{Telegram: true}, []secret{{env: "A", id: "b"}}, false) {
+		if o.quadlet == "" || o.flags == nil && o.quadlet != "Group=1000" {
+			t.Errorf("%+v", o)
+		}
+	}
+}
+
 func TestSchedule(t *testing.T) {
 	one := "[[job]]\nname=\"a\"\ncron=\"0 7 * * *\"\nprompt=\"p\"\n"
 	for _, bad := range []string{"x", one + one, "[[job]]\nname=\"a\"\ncron=\"@every 1s\"\nprompt=\"p\"", "[[job]]\nname=\"../a\"\ncron=\"* * * * *\"\nprompt=\"p\"",

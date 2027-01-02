@@ -6,106 +6,104 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
-// The quadlets of a manager: what each container may see and do.
+// A manager's folders and quadlets: what is mounted where, and who may write.
 
-// Only the gate sends notifications, so Claude never sees the Slack URL.
-func gateOnly(env string) bool { return env == "SLACK_WEBHOOK_URL" }
+// Mount points in the manager's containers.
+const (
+	configMount   = "/manager"
+	workMount     = "/work"
+	outboxMount   = "/outbox"
+	requestsMount = "/requests"
+	pausedMount   = "/paused"
+	scheduleMount = "/schedule"
+	gateMount     = "/gate"
+	telegramMount = "/telegram" // the plugin's state, a tmpfs
+	dashMount     = "/managers" // in the dashboard, with a folder per manager
+)
 
-// option is one container setting, as a quadlet line and as podman flags.
-type option struct {
-	quadlet string
-	flags   []string
+// mode is what one container may do with a folder.
+type mode int
+
+const (
+	hidden mode = iota
+	readOnly
+	writable
+)
+
+// folder is one folder of a manager. The dashboard has it in dashMount/NAME,
+// under its mount point's name.
+type folder struct {
+	host, mount             string
+	claude, gate, dashboard mode
 }
 
-func volume(from, to string) option {
-	return option{"Volume=" + from + ":" + to, []string{"-v", from + ":" + to}}
+// folders is the only list of them. runDir is mounted by claudeOptions, and
+// claude/ has rules of its own there.
+var folders = []folder{
+	{"config", configMount, readOnly, readOnly, hidden},
+	{"work", workMount, writable, readOnly, readOnly},
+	{"outbox", outboxMount, writable, writable, hidden},          // messages for the gate to send
+	{"requests", requestsMount, writable, hidden, writable},      // jobs to run now
+	{"paused", pausedMount, readOnly, hidden, writable},          // jobs you paused
+	{"gate/accepted", scheduleMount, readOnly, hidden, readOnly}, // what the gate lets the manager run
+	{"gate", gateMount, hidden, writable, hidden},
+	{"sock", runDir, hidden, writable, hidden},
 }
 
-func envVar(name, value string) option {
-	v := name + "=" + value
-	return option{"Environment=" + v, []string{"-e", v}}
-}
-
-func envSecret(s secret) option {
-	v := s.id + ",type=env,target=" + s.env
-	return option{"Secret=" + v, []string{"--secret", v}}
-}
-
-// commonOptions are the same limits `ccs` sets on its own containers.
-func commonOptions(memory string) []option {
-	return []option{
-		{"UserNS=keep-id:uid=1000,gid=1000", []string{"--userns", "keep-id:uid=1000,gid=1000"}},
-		{"User=1000", []string{"--user", "1000:1000"}},
-		{"Group=1000", nil},
-		{"DropCapability=all", []string{"--cap-drop", "ALL"}},
-		{"NoNewPrivileges=true", []string{"--security-opt", "no-new-privileges"}},
-		{"SecurityLabelDisable=true", []string{"--security-opt", "label=disable"}},
-		{"PidsLimit=4096", []string{"--pids-limit", "4096"}},
-		{"Timezone=local", []string{"--tz", "local"}},
-		// A proxy set on the host would replace the one in the image.
-		{"PodmanArgs=--http-proxy=false", []string{"--http-proxy=false"}},
-		{"PodmanArgs=--memory=" + memory, []string{"--memory", memory}},
+// mounts returns the folders that one container may see.
+func (m manager) mounts(under string, may func(folder) mode) (out []option) {
+	for _, f := range folders {
+		switch may(f) {
+		case readOnly:
+			out = append(out, volume(m.path(f.host), under+f.mount+":ro"))
+		case writable:
+			out = append(out, volume(m.path(f.host), under+f.mount))
+		}
 	}
+	return
 }
 
-// options describes the manager's own container. In setup the login, settings
-// and plugins are writable; otherwise Claude can't change what it runs.
+func (m manager) createDirs() (err error) {
+	for _, f := range folders {
+		err = errors.Join(err, os.MkdirAll(m.path(f.host), 0o700))
+	}
+	return errors.Join(err, os.MkdirAll(m.path("gate", "queue"), 0o700), os.MkdirAll(m.path("claude", "agents"), 0o700))
+}
+
+// secretsFor returns the secrets of one of the two containers. Only the gate
+// sends notifications, so Claude never sees the Slack URL.
+func (m manager) secretsFor(gate bool, all []secret) []secret {
+	return slices.DeleteFunc(slices.Clone(all), func(s secret) bool {
+		if gate {
+			return s.env != "SLACK_WEBHOOK_URL" && s.env != "TELEGRAM_BOT_TOKEN"
+		}
+		return s.env == "SLACK_WEBHOOK_URL"
+	})
+}
+
+// options describes the manager's own container.
 func (m manager) options(c *managerConfig, secrets []secret, setup bool) []option {
-	claude := chome + "/.claude"
-	o := append(commonOptions(c.Memory),
-		option{"Network=none", []string{"--network", "none"}},
-		envVar("CCS_MANAGER", string(m)),
-		option{"WorkingDir=" + workMount, []string{"-w", workMount}},
-		volume(m.path("sock"), runDir+":ro"),
-		volume(m.path("config"), configMount+":ro"),
-		volume(m.path("work"), workMount),
-		volume(m.path("outbox"), outboxMount),
-		volume(m.path("requests"), requestsMount),
-		volume(m.path("paused"), pausedMount+":ro"),
-		volume(m.path("gate", "accepted"), scheduleMount+":ro"),
-		volume(m.path("claude"), claude),
-		volume(m.container()+"-mise", chome+"/.local/share/mise"),
-		volume(m.container()+"-cache", chome+"/.cache"))
-	tmpfs := func(at string) {
-		v := at + ":rw,nosuid,nodev,mode=1777"
-		o = append(o, option{"Tmpfs=" + v, []string{"--tmpfs", v}})
-	}
+	o := claudeOptions(c.Memory, m.path("claude"), m.path("sock"), m.container(), setup, m.secretsFor(false, secrets))
+	o = append(o, m.mounts("", func(f folder) mode { return f.claude })...)
+	o = append(o, envVar("CCS_MANAGER", string(m)), workdir(workMount))
 	if c.Telegram {
-		tmpfs(telegramMount)
-		o = append(o,
+		o = append(o, tmpfs(telegramMount),
 			volume(m.path("config", "telegram.json"), telegramMount+"/access.json:ro"),
 			envVar("TELEGRAM_STATE_DIR", telegramMount),
 			// Static: who may write to the bot is read once and never changed.
 			envVar("TELEGRAM_ACCESS_MODE", "static"))
 	}
-	if !setup {
-		for _, f := range sharedPaths() {
-			o = append(o, volume(m.path("claude", f), claude+"/"+f+":ro"))
-		}
-		tmpfs(claude + "/" + pluginData)
-	}
-	for _, s := range secrets {
-		if !gateOnly(s.env) {
-			o = append(o, envSecret(s))
-		}
-	}
 	return o
 }
 
 func (m manager) gateOptions(secrets []secret) []option {
-	o := append(commonOptions("256m"),
-		volume(m.path("sock"), runDir),
-		volume(m.path("config"), configMount+":ro"),
-		volume(m.path("work"), workMount+":ro"),
-		volume(m.path("outbox"), outboxMount),
-		volume(m.path("gate"), gateMount))
-	for _, s := range secrets {
-		if gateOnly(s.env) || s.env == "TELEGRAM_BOT_TOKEN" {
-			o = append(o, envSecret(s))
-		}
+	o := append(limits("256m"), m.mounts("", func(f folder) mode { return f.gate })...)
+	for _, s := range m.secretsFor(true, secrets) {
+		o = append(o, envSecret(s))
 	}
 	return o
 }
@@ -113,7 +111,7 @@ func (m manager) gateOptions(secrets []secret) []option {
 // quadlet writes a systemd unit for Podman. "%" is special to systemd.
 func quadlet(name, description, unit, command string, opts []option) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Written by ccs at every start; changes are lost.\n[Unit]\nDescription=%s\nStartLimitIntervalSec=0\n%s\n", description, unit)
+	fmt.Fprintf(&b, "# Written by ccs at every start and update; changes are lost.\n[Unit]\nDescription=%s\nStartLimitIntervalSec=0\n%s\n", description, unit)
 	fmt.Fprintf(&b, "[Container]\nImage=%s\nContainerName=%s\nHostName=%s\nExec=%s\n", managerImage, name, name, command)
 	for _, o := range opts {
 		b.WriteString(strings.ReplaceAll(o.quadlet, "%", "%%") + "\n")
@@ -184,4 +182,28 @@ func (m manager) writeUnits() (changed bool, err error) {
 		}
 	}
 	return changed, systemctl("daemon-reload")
+}
+
+// refreshUnits brings every quadlet in line with this version of ccs, also of
+// stopped managers, because they use the new image at the next boot.
+func refreshUnits(newImage bool) (err error) {
+	for _, m := range managers() {
+		if _, e := os.Stat(quadletFile(m.container())); e != nil {
+			continue // never started
+		}
+		changed, e := m.writeUnits()
+		if e != nil {
+			err = errors.Join(err, fmt.Errorf("%s was not restarted: %w", m, e))
+			continue
+		}
+		for _, u := range []string{m.gate(), m.container()} {
+			if (changed || newImage) && !stopped(u) {
+				err = errors.Join(err, systemctl("restart", u))
+			}
+		}
+	}
+	if _, e := os.Stat(quadletFile("ccs-dashboard")); e == nil {
+		err = errors.Join(err, refreshDashboard(newImage))
+	}
+	return err
 }

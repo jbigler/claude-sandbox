@@ -155,7 +155,7 @@ public internet. Add other names it is opened under to `config.toml`:
 `dashboard_hosts = ["server.example.ts.net"]`.
 
 It runs as Podman quadlets, `ccs-home` and `ccs-home-gate`, so tools such as
-Arcane can show, start and stop it. ccs rewrites those files at every `start`;
+Arcane can show, start and stop it. ccs rewrites those files at every `start` and update;
 change `manager.toml` instead.
 
 | In `~/managers/home` | |

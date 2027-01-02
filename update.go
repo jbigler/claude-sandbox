@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -72,30 +71,6 @@ func buildManagerImage() error {
 	err = refreshUnits(newImage)
 	if newImage {
 		exec.Command("podman", "rmi", old).Run() // fails harmlessly while in use
-	}
-	return err
-}
-
-// refreshUnits brings every quadlet in line with this version of ccs, also of
-// stopped managers, because they use the new image at the next boot.
-func refreshUnits(newImage bool) (err error) {
-	for _, m := range managers() {
-		if _, e := os.Stat(quadletFile(m.container())); e != nil {
-			continue // never started
-		}
-		changed, e := m.writeUnits()
-		if e != nil {
-			err = errors.Join(err, fmt.Errorf("%s was not restarted: %w", m, e))
-			continue
-		}
-		for _, u := range []string{m.gate(), m.container()} {
-			if (changed || newImage) && !stopped(u) {
-				err = errors.Join(err, systemctl("restart", u))
-			}
-		}
-	}
-	if _, e := os.Stat(quadletFile("ccs-dashboard")); e == nil {
-		err = errors.Join(err, refreshDashboard(newImage))
 	}
 	return err
 }

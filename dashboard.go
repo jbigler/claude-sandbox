@@ -199,18 +199,16 @@ func refreshDashboard(create bool) error {
 	if err != nil {
 		return err
 	}
-	opts := append(commonOptions("256m"),
+	opts := append(limits("256m"),
 		option{quadlet: fmt.Sprintf("PublishPort=127.0.0.1:%d:%d", dashboardPort, dashboardPort)},
-		option{quadlet: "Environment=CCS_DASHBOARD_HOSTS=" + strings.Join(cfg.DashboardHosts, ",")})
+		envVar("CCS_DASHBOARD_HOSTS", strings.Join(cfg.DashboardHosts, ",")))
 	for _, m := range managers() {
 		// A one-off run in ~/managers/x could write a manager.toml there. Only
 		// you can have made a quadlet.
 		if _, err := os.Stat(quadletFile(m.container())); err != nil {
 			continue
 		}
-		at := "/managers/" + string(m)
-		opts = append(opts, volume(m.path("work"), at+"/work:ro"), volume(m.path("requests"), at+"/requests"), volume(m.path("paused"), at+"/paused"),
-			volume(m.path("gate", "accepted"), at+"/schedule:ro"))
+		opts = append(opts, m.mounts(dashMount+"/"+string(m), func(f folder) mode { return f.dashboard })...)
 	}
 	text := quadlet("ccs-dashboard", "ccs dashboard", "", "dashboard", opts)
 	if text == string(old) && !create {
@@ -256,7 +254,7 @@ func dashboardCmd(args []string) error {
 }
 
 func dashboardMain() error {
-	d := newDashboard("/managers", strings.Split(os.Getenv("CCS_DASHBOARD_HOSTS"), ","))
+	d := newDashboard(dashMount, strings.Split(os.Getenv("CCS_DASHBOARD_HOSTS"), ","))
 	srv := &http.Server{Addr: fmt.Sprintf(":%d", dashboardPort), Handler: d.handler(), ReadHeaderTimeout: 10 * time.Second}
 	return srv.ListenAndServe()
 }

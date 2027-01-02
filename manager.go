@@ -24,16 +24,6 @@ const (
 	managerImage   = "localhost/ccs-manager:latest"
 	dashboardPort  = 8470
 	telegramPlugin = "telegram@claude-plugins-official"
-
-	// Mount points in the containers.
-	configMount   = "/manager"  // read-only
-	workMount     = "/work"     // read-only in the gate
-	outboxMount   = "/outbox"   // messages for the gate to send
-	requestsMount = "/requests" // to run a job now
-	pausedMount   = "/paused"   // jobs paused on the dashboard, read-only
-	gateMount     = "/gate"     // only in the gate
-	scheduleMount = "/schedule" // the schedule the gate accepted, read-only
-	telegramMount = "/telegram" // the plugin's state, a tmpfs
 )
 
 const managerUsage = `Usage:
@@ -174,13 +164,6 @@ func (m manager) secrets() (out []secret, err error) {
 	return
 }
 
-func (m manager) createDirs() (err error) {
-	for _, d := range []string{"config", "work", "outbox", "requests", "paused", "sock", "gate/queue", "gate/accepted", "claude/agents"} {
-		err = errors.Join(err, os.MkdirAll(m.path(d), 0o700))
-	}
-	return err
-}
-
 // createFiles makes a manager's folder. It never overwrites a file.
 func (m manager) createFiles(projects []string, telegram bool) error {
 	if err := m.createDirs(); err != nil {
@@ -309,9 +292,7 @@ func (m manager) setup() error {
 		if tty {
 			args = append(args, "-t", "-e", "TERM", "-e", "COLORTERM")
 		}
-		for _, o := range m.options(c, secrets, true) {
-			args = append(args, o.flags...)
-		}
+		args = append(args, flags(m.options(c, secrets, true))...)
 		return podman(append(append(args, managerImage), command...)...).Run()
 	}
 	if c.Telegram {

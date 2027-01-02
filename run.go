@@ -129,39 +129,20 @@ func (s *session) podmanArgs(img, state, sockets, memory string, secrets []secre
 		memory = "8g"
 	}
 	a := []string{"run", "--rm", "-i",
-		"--name", fmt.Sprintf("ccs-%s-%d", name, os.Getpid()), "--hostname", "ccs",
-		// No network at all: the only way out is the mounted sockets.
-		"--network", "none",
-		"--userns", "keep-id:uid=1000,gid=1000", "--user", "1000:1000",
-		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		// A proxy set on the host would replace the one in the image.
-		"--http-proxy=false",
-		// SELinux would block the sockets; a no-op where it isn't in use.
-		"--security-opt", "label=disable",
-		"--pids-limit", "4096", "--memory", memory, "--tz", "local",
-		"-v", sockets + ":" + runDir + ":ro",
-		"-v", state + ":" + chome + "/.claude",
-		"-v", "ccs-mise:" + chome + "/.local/share/mise",
-		"-v", "ccs-cache:" + chome + "/.cache",
-		"-w", work}
+		"--name", fmt.Sprintf("ccs-%s-%d", name, os.Getpid()), "--hostname", "ccs"}
 	if tty {
 		a = append(a, "-t")
 	}
+	o := append(claudeOptions(memory, state, sockets, "ccs", s.dir == "", secrets), workdir(work))
 	if s.dir != "" {
-		a = append(a, "-v", s.dir+":"+s.dir)
-		for _, f := range sharedPaths() {
-			a = append(a, "-v", filepath.Join(state, f)+":"+chome+"/.claude/"+f+":ro")
-		}
-		a = append(a, "--tmpfs", chome+"/.claude/"+pluginData+":rw,nosuid,nodev,mode=1777")
+		o = append(o, volume(s.dir, s.dir))
 	}
+	a = append(a, flags(o)...)
 	for _, e := range []string{"TERM", "COLORTERM", "TERM_PROGRAM", "KITTY_WINDOW_ID"} {
 		a = append(a, "-e", e)
 	}
 	for _, e := range env {
 		a = append(a, "-e", e)
-	}
-	for _, x := range secrets {
-		a = append(a, "--secret", x.id+",type=env,target="+x.env)
 	}
 	a = append(a, img)
 	if s.shell {
