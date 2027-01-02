@@ -157,24 +157,31 @@ func stopped(unit string) bool {
 
 // writeUnits also checks everything the units mount, so a link that setup left
 // behind can't expose another host folder at the next boot.
-func (m manager) writeUnits() error {
+func (m manager) writeUnits() (changed bool, err error) {
 	c, err := m.config()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := errors.Join(m.createDirs(), prepareState(m.path("claude"))); err != nil {
-		return err
+		return false, err
 	}
 	secrets, err := m.secrets()
 	if err != nil {
-		return err
-	}
-	if err := writeUnit(quadletFile(m.gate()), quadlet(m.gate(), "ccs gate for "+string(m), "", "gate", m.gateOptions(secrets))); err != nil {
-		return err
+		return false, err
 	}
 	after := fmt.Sprintf("Wants=%[1]s.service\nAfter=%[1]s.service\n", m.gate())
-	if err := writeUnit(quadletFile(m.container()), quadlet(m.container(), "ccs manager "+string(m), after, "manager", m.options(c, secrets, false))); err != nil {
-		return err
+	for name, text := range map[string]string{
+		m.gate():      quadlet(m.gate(), "ccs gate for "+string(m), "", "gate", m.gateOptions(secrets)),
+		m.container(): quadlet(m.container(), "ccs manager "+string(m), after, "manager", m.options(c, secrets, false)),
+	} {
+		old, _ := os.ReadFile(quadletFile(name))
+		if string(old) == text {
+			continue
+		}
+		changed = true
+		if err := writeUnit(quadletFile(name), text); err != nil {
+			return changed, err
+		}
 	}
-	return systemctl("daemon-reload")
+	return changed, systemctl("daemon-reload")
 }

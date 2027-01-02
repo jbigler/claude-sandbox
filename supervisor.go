@@ -34,8 +34,14 @@ func notify(text string) {
 	}
 }
 
+// managerSettings falls back to what the gate last accepted, so a typo can't
+// stop the manager at the next boot.
+func managerSettings() (*managerConfig, error) {
+	return lastGood(filepath.Join(configMount, "manager.toml"), filepath.Join(scheduleMount, "manager.toml"))
+}
+
 func supervise() error {
-	cfg, err := loadManagerConfig(filepath.Join(configMount, "manager.toml"))
+	cfg, err := managerSettings()
 	if err != nil {
 		return err
 	}
@@ -217,7 +223,7 @@ func live(once bool) error {
 	// Ctrl-C is for Claude. Ignoring it instead would make Claude ignore it too.
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGINT)
 	for fails := 0; ; {
-		cfg, err := loadManagerConfig(filepath.Join(configMount, "manager.toml"))
+		cfg, err := managerSettings()
 		if err != nil {
 			return err
 		}
@@ -278,19 +284,23 @@ func (s *scheduler) tick(now time.Time) {
 		}
 	}
 	for _, j := range s.jobs {
-		due := os.Remove(filepath.Join(s.requests, j.Name)) == nil
+		due := false
 		if !now.Before(s.next[j.key()]) {
 			s.next[j.key()] = j.sched.Next(now)
 			_, err := os.Lstat(filepath.Join(s.paused, j.Name))
-			due = due || err != nil
+			due = err != nil
 		}
-		if due && s.waiting.add(j.Name) {
+		if !s.waiting.add(j.Name) {
+			continue // a request stays until this run is done
+		}
+		if asked := os.Remove(filepath.Join(s.requests, j.Name)) == nil; asked || due {
 			select {
 			case s.queue <- j:
+				continue
 			default:
-				s.waiting.remove(j.Name)
 			}
 		}
+		s.waiting.remove(j.Name)
 	}
 }
 
@@ -299,6 +309,9 @@ func (s *scheduler) runQueue(ctx context.Context) {
 	for j := range s.queue {
 		out, err := s.run(ctx, j)
 		s.waiting.remove(j.Name)
+		if ctx.Err() != nil {
+			return // the manager is stopping; that isn't the job's failure
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "ccs: job %s: %v\n", j.Name, err)
 			if !s.failing[j.Name] { // only the first of several in a row

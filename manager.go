@@ -76,8 +76,16 @@ func loadManagerConfig(file string) (*managerConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	c, err := parseManagerConfig(string(b))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return c, nil
+}
+
+func parseManagerConfig(text string) (*managerConfig, error) {
 	c := &managerConfig{Memory: "3g"}
-	md, err := toml.Decode(string(b), c)
+	md, err := toml.Decode(text, c)
 	if err == nil && len(md.Undecoded()) > 0 {
 		err = fmt.Errorf("unknown setting %s", md.Undecoded()[0])
 	}
@@ -99,7 +107,7 @@ func loadManagerConfig(file string) (*managerConfig, error) {
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
+		return nil, err
 	}
 	return c, nil
 }
@@ -286,7 +294,7 @@ func (m manager) setup() error {
 			return err
 		}
 	}
-	if err := m.writeUnits(); err != nil {
+	if _, err := m.writeUnits(); err != nil {
 		return err
 	}
 	if err := systemctl("restart", m.gate()); err != nil {
@@ -331,7 +339,7 @@ func (m manager) start(verb string) error {
 	if err := ensureManagerImage(); err != nil {
 		return err
 	}
-	if err := m.writeUnits(); err != nil {
+	if _, err := m.writeUnits(); err != nil {
 		return err
 	}
 	if err := installUpdateTimer(); err != nil {

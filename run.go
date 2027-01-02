@@ -134,6 +134,8 @@ func (s *session) podmanArgs(img, state, sockets, memory string, secrets []secre
 		"--network", "none",
 		"--userns", "keep-id:uid=1000,gid=1000", "--user", "1000:1000",
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		// A proxy set on the host would replace the one in the image.
+		"--http-proxy=false",
 		// SELinux would block the sockets; a no-op where it isn't in use.
 		"--security-opt", "label=disable",
 		"--pids-limit", "4096", "--memory", memory, "--tz", "local",

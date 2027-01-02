@@ -276,6 +276,11 @@ func TestScheduler(t *testing.T) {
 	os.Remove(s.paused + "/a")
 	s.waiting.add("a")
 	runs("2027-01-07 07:00", 0) // the previous run isn't done
+	write(t, s.requests+"/a", "")
+	runs("2027-01-07 07:01", 0)
+	s.waiting.remove("a")
+	runs("2027-01-07 07:02", 1) // what was asked during that run
+	runs("2027-01-07 07:03", 0)
 }
 
 func TestQueueReportsOnce(t *testing.T) {
@@ -294,6 +299,63 @@ func TestQueueReportsOnce(t *testing.T) {
 	s.runQueue(context.Background())
 	if !slices.Equal(got, []string{`Job "a" failed: boom`, "answer"}) {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestStoppingIsNotAFailure(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	s := &scheduler{queue: make(chan job, 9), notify: func(m string) { t.Error("told the user:", m) }}
+	ran := 0
+	s.run = func(context.Context, job) (string, error) { ran++; stop(); return "", errors.New("killed") }
+	s.queue <- job{Name: "a"}
+	s.queue <- job{Name: "b"}
+	close(s.queue)
+	s.runQueue(ctx)
+	if ran != 1 {
+		t.Error("started another job while stopping")
+	}
+}
+
+func TestUpdateRefreshesUnits(t *testing.T) {
+	h := setHome(t)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	// At a restart, record whether the quadlet is already the new one.
+	write(t, bin+"/systemctl", "#!/bin/sh\ncase \"$2\" in\nshow) case \"$*\" in *off*) echo inactive;; *) echo active;; esac;;\nrestart) grep -q /home/claude/.claude/settings.json: "+h+"/.config/containers/systemd/$3.container && s=new; echo \"$3 $s\" >> "+h+"/log;;\nesac\n")
+	write(t, bin+"/podman", "#!/bin/sh\n")
+	os.Chmod(bin+"/systemctl", 0o700)
+	os.Chmod(bin+"/podman", 0o700)
+	for _, m := range []manager{"on", "off", "bad", "never"} {
+		if err := m.createFiles(nil, false); err != nil {
+			t.Fatal(err)
+		}
+		if m != "never" {
+			write(t, quadletFile(m.container()), "old")
+		}
+	}
+	write(t, manager("bad").path("config", "manager.toml"), "typo=1")
+	restarts := func(newImage bool) string {
+		os.Remove(h + "/log")
+		if err := refreshUnits(newImage); err == nil || !strings.Contains(err.Error(), "bad was not restarted") {
+			t.Error(err)
+		}
+		b, _ := os.ReadFile(h + "/log")
+		return string(b)
+	}
+	if got := restarts(false); got != "ccs-on-gate \nccs-on new\n" {
+		t.Errorf("%q", got)
+	}
+	if b, _ := os.ReadFile(quadletFile("ccs-off")); string(b) == "old" {
+		t.Error("a stopped manager would boot with the old quadlet")
+	}
+	if _, err := os.Stat(quadletFile("ccs-never")); err == nil {
+		t.Error("made a quadlet for a manager that was never started")
+	}
+	if got := restarts(false); got != "" {
+		t.Errorf("restarted without a reason: %q", got)
+	}
+	if got := restarts(true); got != "ccs-on-gate \nccs-on new\n" {
+		t.Errorf("new image: %q", got)
 	}
 }
 
@@ -343,7 +405,11 @@ func TestGate(t *testing.T) {
 	conf := d + "/manager.toml"
 	write(t, conf, "quiet = \"22:00-07:00\"\ntelegram = true\nallow = [\"a.com\"]")
 	var sent []string
-	g := &gate{rules: &gateRules{file: conf}, work: d + "/work", state: d + "/state", outbox: d + "/outbox",
+	rules, err := newGateRules(conf, d+"/state/accepted/manager.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &gate{rules: rules, work: d + "/work", state: d + "/state", outbox: d + "/outbox",
 		send: func(s string) (string, error) { sent = append(sent, s); return "", nil }}
 	for _, x := range []string{g.work, g.state + "/queue", g.state + "/accepted", g.outbox} {
 		os.MkdirAll(x, 0o700)
@@ -357,6 +423,13 @@ func TestGate(t *testing.T) {
 	write(t, conf, "broken")
 	if !allowed("a.com") || allowed("b.com") {
 		t.Error("lost the last good rules")
+	}
+	// Also when the gate restarts with the broken file.
+	if g.rules, err = newGateRules(conf, d+"/state/accepted/manager.toml"); err != nil || !allowed("a.com") || g.rules.config().Quiet == "" {
+		t.Error("lost the last good rules after a restart", err)
+	}
+	if _, err := newGateRules(conf, d+"/nothing"); err == nil {
+		t.Error("started without any good settings")
 	}
 
 	step := func(now string) {
@@ -407,7 +480,11 @@ func TestGate(t *testing.T) {
 func TestGateAcceptsSchedule(t *testing.T) {
 	d := t.TempDir()
 	write(t, d+"/manager.toml", "")
-	g := &gate{rules: &gateRules{file: d + "/manager.toml"}, work: d, state: d}
+	rules, err := newGateRules(d+"/manager.toml", d+"/accepted/manager.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := &gate{rules: rules, work: d, state: d}
 	os.MkdirAll(d+"/queue", 0o700)
 	os.MkdirAll(d+"/accepted", 0o700)
 	one := "[[job]]\nname=\"a\"\ncron=\"0 7 * * *\"\nprompt=\"p\"\n"

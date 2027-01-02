@@ -20,26 +20,71 @@ import (
 // The gate is the only part of a manager with a network connection. Claude
 // can't reach it except through the proxy socket and the outbox.
 
-// gateRules follows manager.toml, and keeps the last good rules on an error.
+// gateRules follows manager.toml, and keeps the last good settings on an error,
+// also after a restart.
 type gateRules struct {
-	file string
+	file, saved string
 
 	mu      sync.Mutex
+	text    string // what cfg was read from
 	cfg     managerConfig
 	lastErr string
+}
+
+// lastGood reads the settings, or the saved ones if they have an error.
+func lastGood(file, saved string) (*managerConfig, error) {
+	c, err := loadManagerConfig(file)
+	if err != nil {
+		if old, oldErr := loadManagerConfig(saved); oldErr == nil {
+			fmt.Fprintln(os.Stderr, "ccs: using the last good settings:", err)
+			return old, nil
+		}
+	}
+	return c, err
+}
+
+func newGateRules(file, saved string) (*gateRules, error) {
+	c, err := lastGood(file, saved)
+	if err != nil {
+		return nil, err
+	}
+	g := &gateRules{file: file, saved: saved, cfg: *c}
+	g.config() // saves good ones
+	return g, nil
 }
 
 func (g *gateRules) config() managerConfig {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	c, err := loadManagerConfig(g.file)
+	b, err := os.ReadFile(g.file)
+	if err == nil && string(b) == g.text {
+		return g.cfg
+	}
+	var c *managerConfig
 	if err == nil {
-		g.cfg, g.lastErr = *c, ""
+		c, err = parseManagerConfig(string(b))
+	}
+	if err == nil {
+		err = replaceFile(g.saved, string(b), 0o600)
+	}
+	if err == nil {
+		g.cfg, g.text, g.lastErr = *c, string(b), ""
 	} else if err.Error() != g.lastErr {
 		g.lastErr = err.Error()
 		fmt.Fprintln(os.Stderr, "ccs: keeping the last good settings:", err)
 	}
 	return g.cfg
+}
+
+// replaceFile never leaves half a file.
+func replaceFile(file, text string, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(file+".new", []byte(text), mode); err != nil {
+		return err
+	}
+	return os.Rename(file+".new", file)
 }
 
 func (g *gateRules) rules() []rule {
@@ -58,7 +103,6 @@ type gate struct {
 	state    string // only the gate can write here
 	outbox   string
 	send     func(string) (rest string, err error)
-	lastErr  string
 	rejected string // the schedule last reported as broken
 }
 
@@ -70,14 +114,7 @@ func (g *gate) tell(text string) error { return queueMessage(filepath.Join(g.sta
 
 // accept replaces one file that the manager runs.
 func (g *gate) accept(name, text string, mode os.FileMode) error {
-	file := filepath.Join(g.state, "accepted", name)
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(file+".new", []byte(text), mode); err != nil {
-		return err
-	}
-	return os.Rename(file+".new", file)
+	return replaceFile(filepath.Join(g.state, "accepted", name), text, mode)
 }
 
 // watchSchedule reports every change to the schedule and then accepts it. The
@@ -314,18 +351,23 @@ func gateMain() error {
 	for _, s := range old {
 		os.Remove(s)
 	}
-	rules := &gateRules{file: filepath.Join(configMount, "manager.toml")}
+	rules, err := newGateRules(filepath.Join(configMount, "manager.toml"), filepath.Join(gateMount, "accepted", "manager.toml"))
+	if err != nil {
+		return err
+	}
 	p := &proxy{rules: rules.rules, hint: "Ask the user to add it to `allow` in manager.toml:"}
 	if err := serve(runDir, p, nil); err != nil {
 		return err
 	}
 	g := &gate{rules: rules, work: workMount, state: gateMount, outbox: outboxMount, send: sender(configMount)}
+	var last [3]string // log each error once
 	for ; ; time.Sleep(5 * time.Second) {
-		for _, err := range []error{g.watchScripts(), g.watchSchedule(), g.deliver(time.Now())} {
-			if err != nil && err.Error() != g.lastErr {
-				g.lastErr = err.Error()
+		for i, err := range []error{g.watchScripts(), g.watchSchedule(), g.deliver(time.Now())} {
+			msg := fmt.Sprint(err)
+			if err != nil && msg != last[i] {
 				fmt.Fprintln(os.Stderr, "ccs:", err)
 			}
+			last[i] = msg
 		}
 	}
 }

@@ -41,7 +41,7 @@ func weekly() error {
 	if err = c.Run(); err != nil {
 		for _, m := range managers() {
 			// In the gate's own queue: the outbox is writable by Claude.
-			queueMessage(m.path("gate", "queue"), "The weekly ccs update failed, so the old version keeps running. See: journalctl --user -u ccs-update")
+			queueMessage(m.path("gate", "queue"), "The weekly ccs update had a problem, so a manager may still run the old version. See: journalctl --user -u ccs-update")
 		}
 	}
 	return err
@@ -68,18 +68,34 @@ func buildManagerImage() error {
 	if err := c.Run(); err != nil {
 		return fmt.Errorf("manager image build failed: %w", err)
 	}
-	if old == "" || old == id() {
-		return nil
+	newImage := old != "" && old != id()
+	err = refreshUnits(newImage)
+	if newImage {
+		exec.Command("podman", "rmi", old).Run() // fails harmlessly while in use
 	}
-	units := []string{"ccs-dashboard"}
-	for _, m := range list {
-		units = append(units, m.gate(), m.container())
-	}
-	for _, u := range units {
-		if !stopped(u) {
-			err = errors.Join(err, systemctl("restart", u))
+	return err
+}
+
+// refreshUnits brings every quadlet in line with this version of ccs, also of
+// stopped managers, because they use the new image at the next boot.
+func refreshUnits(newImage bool) (err error) {
+	for _, m := range managers() {
+		if _, e := os.Stat(quadletFile(m.container())); e != nil {
+			continue // never started
+		}
+		changed, e := m.writeUnits()
+		if e != nil {
+			err = errors.Join(err, fmt.Errorf("%s was not restarted: %w", m, e))
+			continue
+		}
+		for _, u := range []string{m.gate(), m.container()} {
+			if (changed || newImage) && !stopped(u) {
+				err = errors.Join(err, systemctl("restart", u))
+			}
 		}
 	}
-	exec.Command("podman", "rmi", old).Run() // fails harmlessly while in use
+	if _, e := os.Stat(quadletFile("ccs-dashboard")); e == nil {
+		err = errors.Join(err, refreshDashboard(newImage))
+	}
 	return err
 }
