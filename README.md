@@ -130,7 +130,7 @@ To start over: `podman volume rm ccs-mise ccs-cache`.
 ## Managers
 
 A manager is a Claude Code that never stops. It keeps a task list, hands tasks to
-one worker at a time, opens pull requests, runs scheduled jobs and tracks things
+workers, opens pull requests, runs scheduled jobs and tracks things
 for you. You can have several. Each has its own Claude login, secrets, projects,
 instructions and bot, and can't see the others.
 
@@ -160,7 +160,7 @@ change `manager.toml` instead.
 
 | In `~/managers/home` | |
 | --- | --- |
-| `config/manager.toml` | projects, extra domains, quiet hours, summary time, memory |
+| `config/manager.toml` | projects, extra domains, quiet hours, summary time, workers, memory |
 | `claude/CLAUDE.md`, `claude/agents/` | your instructions and its agents |
 | `claude/gitconfig` | the name and email on its commits, not copied from yours |
 | `work/` | tasks, activities, notes, schedule, logs and clones |
@@ -191,9 +191,12 @@ file changes nothing. A job's `check` may end with exit code 1 and no output, as
 over and the summary is due. Telegram answers don't pass through the gate, so for
 those only its instructions keep it quiet.
 
-**Memory.** Each manager may use 3 GB. A job waits up to an hour for a running
-worker, and workers wait for jobs. Lower `memory` if you run several managers on
-a small machine.
+**Workers.** `ccs manager create` chooses how many workers fit this machine, and
+gives the manager 1 GB plus 2 GB for each. It leaves half of the machine free and
+counts your other managers. Choose yourself with `--workers 2`, or change
+`workers` and `memory` in `manager.toml` later, for example after you move the
+manager to another machine. A scheduled job counts as one: it waits up to an hour
+for a free place, before new workers. Each worker has its own Git worktree.
 
 **Slack instead of Telegram.** Create it with `--no-telegram` and set the secret
 `SLACK_WEBHOOK_URL`. Notifications go to Slack, and you answer with Remote Control.

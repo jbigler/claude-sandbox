@@ -369,7 +369,11 @@ func main() {
 	case "_live":
 		check(live(slices.Contains(args, "--once")))
 	case "_worker":
-		if err := workerHook(strings.Join(args[1:], " "), os.Stdin); err != nil {
+		cfg, err := managerSettings()
+		if err == nil {
+			err = workerHook(strings.Join(args[1:], " "), os.Stdin, cfg.Workers)
+		}
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(2) // tells Claude Code to refuse
 		}

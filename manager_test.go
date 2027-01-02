@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -52,11 +53,11 @@ func TestQuiet(t *testing.T) {
 func TestManagerFiles(t *testing.T) {
 	setHome(t)
 	m := manager("work")
-	if err := m.createFiles([]string{"me/app"}, true); err != nil {
+	if err := m.createFiles([]string{"me/app"}, true, 2); err != nil {
 		t.Fatal(err)
 	}
 	c, err := m.config()
-	if err != nil || !slices.Equal(c.Projects, []string{"me/app"}) || !c.Telegram || c.Memory != "3g" {
+	if err != nil || !slices.Equal(c.Projects, []string{"me/app"}) || !c.Telegram || c.Memory != "5g" || c.Workers != 2 {
 		t.Fatalf("%+v %v", c, err)
 	}
 	b, _ := os.ReadFile(m.path("work", "schedule.toml"))
@@ -70,7 +71,7 @@ func TestManagerFiles(t *testing.T) {
 		t.Error(managers())
 	}
 	write(t, m.path("work", "tasks.md"), "mine")
-	m.createFiles(nil, true)
+	m.createFiles(nil, true, 1)
 	if b, _ := os.ReadFile(m.path("work", "tasks.md")); string(b) != "mine" {
 		t.Error("overwrote a file")
 	}
@@ -88,7 +89,7 @@ func TestManagerFiles(t *testing.T) {
 	if manager("my-app").create(nil) == nil {
 		t.Error("made a manager from someone's project")
 	}
-	for _, bad := range []string{`projects = ["../x"]`, `projects = ["a/.."]`, `projects = ["-x/y"]`, `allow = ["a b"]`, `quiet = "x"`, `summary = "7"`, `memory = "3g --privileged"`, `typo = 1`} {
+	for _, bad := range []string{`projects = ["../x"]`, `projects = ["a/.."]`, `projects = ["-x/y"]`, `allow = ["a b"]`, `quiet = "x"`, `summary = "7"`, `workers = 0`, `memory = "3g --privileged"`, `typo = 1`} {
 		write(t, m.path("config", "manager.toml"), bad)
 		if _, err := m.config(); err == nil {
 			t.Error("accepted", bad)
@@ -202,47 +203,88 @@ func TestRelease(t *testing.T) {
 	}
 }
 
-func TestWorkerAndJobTakeTurns(t *testing.T) {
+func TestTurns(t *testing.T) {
 	old := turnDir
 	turnDir = t.TempDir()
 	defer func() { turnDir = old }()
-	hook := func(event string) error { return workerHook(event, strings.NewReader(`{"agent_id":"a1"}`)) }
-	if err := errors.Join(hook("ask"), hook("start")); err != nil {
-		t.Fatal(err)
+	workers := 2
+	hook := func(event, id string) error {
+		return workerHook(event, strings.NewReader(`{"agent_id":"`+id+`","tool_use_id":"`+id+`"}`), workers)
 	}
+	// Many at the same moment: only as many as allowed get through.
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	allowed := 0
+	for i := range 20 {
+		wg.Go(func() {
+			if hook("ask", fmt.Sprint("call", i)) == nil {
+				mu.Lock()
+				allowed++
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	if allowed != 2 {
+		t.Fatalf("%d got through", allowed)
+	}
+	if err := errors.Join(hook("start", "a"), hook("start", "b")); err != nil || turnsTaken() != 2 {
+		t.Fatal(err, turnsTaken())
+	}
+
 	started := make(chan func())
-	go func() {
-		done, err := jobTurn(context.Background())
+	job := func() {
+		done, err := jobTurn(context.Background(), workers)
 		if err != nil {
 			t.Error(err)
 		}
 		started <- done
-	}()
+	}
+	go job()
 	select {
 	case <-started:
-		t.Fatal("the job didn't wait for the worker")
+		t.Fatal("the job didn't wait for a free turn")
 	case <-time.After(300 * time.Millisecond):
 	}
-	if hook("ask") == nil {
-		t.Error("a new worker went before the waiting job")
-	}
-	if err := hook("stop"); err != nil {
+	if err := hook("stop", "a"); err != nil {
 		t.Error(err)
 	}
-	(<-started)()
-	if err := hook("ask"); err != nil {
+	done := <-started // next to worker b
+	if hook("ask", "c") == nil {
+		t.Error("a worker, a job and another worker with workers = 2")
+	}
+	done()
+	if err := hook("ask", "c"); err != nil {
 		t.Error("refused after the job:", err)
 	}
-	hook("start")
-	os.Chtimes(turnDir+"/worker-a1", time.Time{}, time.Now().Add(-2*time.Hour))
-	if len(workersRunning()) != 0 {
-		t.Error("a lost worker blocks jobs forever")
+
+	past := time.Now().Add(-2 * time.Hour)
+	os.Chtimes(turnDir+"/worker-b", past, past)
+	os.Chtimes(turnDir+"/asked-c", past, past)
+	if turnsTaken() != 0 {
+		t.Error("a lost worker counts forever")
 	}
-	if workerHook("start", strings.NewReader(`{"agent_id":"../x"}`)) == nil {
+	if hook("start", "../x") == nil {
 		t.Error("accepted a path")
 	}
 	if !json.Valid([]byte(workerHooks)) {
 		t.Error("bad hooks")
+	}
+}
+
+func TestSuggestWorkers(t *testing.T) {
+	for _, c := range []struct {
+		gb, promised float64
+		cpus, want   int
+	}{
+		{7.6, 0, 8, 1}, {3.8, 0, 2, 1}, {0, 0, 1, 1}, {15.5, 0, 8, 3}, {15.5, 3, 8, 1}, {31, 0, 16, 4}, {31, 0, 4, 2}, {125, 0, 64, 4}, {31, 20, 16, 1},
+	} {
+		if got := suggestWorkers(c.gb, c.promised, c.cpus); got != c.want {
+			t.Errorf("%+v: %d", c, got)
+		}
+	}
+	if gigabytes("3g") != 3 || gigabytes("2048m") != 2 {
+		t.Error("memory sizes")
 	}
 }
 
@@ -416,7 +458,7 @@ func TestUpdateRefreshesUnits(t *testing.T) {
 	os.Chmod(bin+"/systemctl", 0o700)
 	os.Chmod(bin+"/podman", 0o700)
 	for _, m := range []manager{"on", "off", "bad", "never"} {
-		if err := m.createFiles(nil, false); err != nil {
+		if err := m.createFiles(nil, false, 1); err != nil {
 			t.Fatal(err)
 		}
 		if m != "never" {
@@ -459,7 +501,7 @@ func TestRunJob(t *testing.T) {
 	os.Chmod(bin+"/claude", 0o700)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("TELEGRAM_BOT_TOKEN", "secret")
-	run := func(j job) (string, error) { j.Name = "a"; return runJob(context.Background(), state, j) }
+	run := func(j job) (string, error) { j.Name = "a"; return runJob(context.Background(), state, 1, j) }
 	if out, err := run(job{Prompt: "hi"}); err != nil || out != "hitoken=\n" {
 		t.Errorf("%q %v", out, err)
 	}

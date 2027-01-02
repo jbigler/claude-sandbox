@@ -42,3 +42,4 @@ complete -c ccs -n "$manager; and not __fish_seen_subcommand_from $actions" -a "
 complete -c ccs -n "$manager; and __fish_seen_subcommand_from setup start stop restart attach logs status secret remove" -a '(ccs _complete manager)'
 complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l project -x -d 'OWNER/REPO on GitHub'
 complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l no-telegram -d 'Without a Telegram bot'
+complete -c ccs -n "$manager; and __fish_seen_subcommand_from create" -l workers -x -d 'How many run at once'

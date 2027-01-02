@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,7 +28,7 @@ const (
 )
 
 const managerUsage = `Usage:
-  ccs manager create NAME [--project OWNER/REPO]... [--no-telegram]
+  ccs manager create NAME [--project OWNER/REPO]... [--no-telegram] [--workers N]
   ccs manager secret NAME set|rm|list [VARIABLE]   GH_TOKEN, SLACK_WEBHOOK_URL, ...
   ccs manager setup NAME      pair Telegram, log in, change settings and plugins
   ccs manager start|restart NAME
@@ -57,6 +58,7 @@ type managerConfig struct {
 	Quiet         string   `toml:"quiet"`
 	Summary       string   `toml:"summary"`
 	Memory        string   `toml:"memory"`
+	Workers       int      `toml:"workers"`
 	Telegram      bool     `toml:"telegram"`
 	RemoteControl bool     `toml:"remote_control"`
 }
@@ -74,7 +76,7 @@ func loadManagerConfig(file string) (*managerConfig, error) {
 }
 
 func parseManagerConfig(text string) (*managerConfig, error) {
-	c := &managerConfig{Memory: "3g"}
+	c := &managerConfig{Memory: "3g", Workers: 1}
 	md, err := toml.Decode(text, c)
 	if err == nil && len(md.Undecoded()) > 0 {
 		err = fmt.Errorf("unknown setting %s", md.Undecoded()[0])
@@ -90,6 +92,9 @@ func parseManagerConfig(text string) (*managerConfig, error) {
 	}
 	if err == nil && !memoryRe.MatchString(c.Memory) {
 		err = fmt.Errorf("bad memory %q (use 3g or 2048m)", c.Memory)
+	}
+	if err == nil && (c.Workers < 1 || c.Workers > maxWorkers) {
+		err = fmt.Errorf("bad workers %d (use 1 to %d)", c.Workers, maxWorkers)
 	}
 	for _, p := range c.Projects {
 		if _, repo, _ := strings.Cut(p, "/"); !repoRe.MatchString(p) || repo == "." || repo == ".." {
@@ -165,7 +170,7 @@ func (m manager) secrets() (out []secret, err error) {
 }
 
 // createFiles makes a manager's folder. It never overwrites a file.
-func (m manager) createFiles(projects []string, telegram bool) error {
+func (m manager) createFiles(projects []string, telegram bool, workers int) error {
 	if err := m.createDirs(); err != nil {
 		return err
 	}
@@ -173,7 +178,8 @@ func (m manager) createFiles(projects []string, telegram bool) error {
 	for _, p := range projects {
 		quoted = append(quoted, fmt.Sprintf("%q", p))
 	}
-	vars := strings.NewReplacer("@NAME@", string(m), "@PROJECTS@", strings.Join(quoted, ", "), "@TELEGRAM@", fmt.Sprint(telegram))
+	vars := strings.NewReplacer("@NAME@", string(m), "@PROJECTS@", strings.Join(quoted, ", "), "@TELEGRAM@", fmt.Sprint(telegram),
+		"@WORKERS@", fmt.Sprint(workers), "@MEMORY@", memoryFor(workers))
 	for from, to := range map[string]string{
 		"manager.toml": "config/manager.toml", "schedule.toml": "work/schedule.toml",
 		"tasks.md": "work/tasks.md", "activities.md": "work/activities.md", "notes.md": "work/notes.md",
@@ -207,6 +213,7 @@ func (m manager) createFiles(projects []string, telegram bool) error {
 func (m manager) create(args []string) error {
 	var projects []string
 	telegram := true
+	workers := 0
 	for len(args) > 0 {
 		name, val, hasVal := strings.Cut(args[0], "=")
 		switch {
@@ -221,6 +228,16 @@ func (m manager) create(args []string) error {
 				return fmt.Errorf("bad project %q (use OWNER/REPO)", val)
 			}
 			projects = append(projects, val)
+		case name == "--workers" && (hasVal || len(args) > 1):
+			if !hasVal {
+				args = args[1:]
+				val = args[0]
+			}
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 1 || n > maxWorkers {
+				return fmt.Errorf("bad --workers %q (use 1 to %d)", val, maxWorkers)
+			}
+			workers = n
 		default:
 			return fmt.Errorf("unknown option %s", args[0])
 		}
@@ -235,10 +252,17 @@ func (m manager) create(args []string) error {
 			return fmt.Errorf("%s exists and isn't a manager's folder; use another name", contract(m.path()))
 		}
 	}
-	if err := m.createFiles(projects, telegram); err != nil {
+	total, cpus := machine()
+	why := "as you asked"
+	if workers == 0 {
+		workers = suggestWorkers(total, promised(), cpus)
+		why = fmt.Sprintf("because this machine has %.1f GB and %d CPUs", total, cpus)
+	}
+	if err := m.createFiles(projects, telegram, workers); err != nil {
 		return err
 	}
-	fmt.Printf("created %s\nNext:\n  ccs manager secret %[2]s set GH_TOKEN\n  ccs manager setup %[2]s\n  ccs manager start %[2]s\n", contract(m.path()), m)
+	fmt.Printf("created %s\n%d at a time (workers and jobs) in %s of memory, %s; change both in config/manager.toml\n", contract(m.path()), workers, memoryFor(workers), why)
+	fmt.Printf("Next:\n  ccs manager secret %[1]s set GH_TOKEN\n  ccs manager setup %[1]s\n  ccs manager start %[1]s\n", m)
 	return nil
 }
 
@@ -316,6 +340,9 @@ func (m manager) start(verb string) error {
 	}
 	if _, err := os.Stat(m.path("config", "telegram.json")); c.Telegram && err != nil {
 		return fmt.Errorf("Telegram isn't paired; run: ccs manager setup %s", m)
+	}
+	if total, _ := machine(); total > 0 && gigabytes(c.Memory) > total {
+		fmt.Fprintf(os.Stderr, "ccs: memory is %s but this machine has %.1f GB; lower workers and memory in %s\n", c.Memory, total, contract(m.path("config", "manager.toml")))
 	}
 	if err := ensureManagerImage(); err != nil {
 		return err

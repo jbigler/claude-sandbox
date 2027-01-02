@@ -5,4 +5,5 @@ quiet = "22:00-07:00"     # notifications wait until this ends; "" for never
 summary = "07:00"         # a morning summary, after which held notifications come; "" for none
 telegram = @TELEGRAM@
 remote_control = true     # also in the Claude app and at claude.ai/code
-memory = "3g"             # applies after `ccs manager restart @NAME@`
+workers = @WORKERS@               # how many workers and jobs may run at once; applies within seconds
+memory = "@MEMORY@"             # about 1g, plus 2g per worker; applies after `ccs manager restart @NAME@`
