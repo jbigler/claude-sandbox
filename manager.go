@@ -42,6 +42,7 @@ const managerUsage = `Usage:
   ccs manager status NAME
   ccs manager remove NAME     keeps its folder
   ccs manager dashboard [stop]
+  ccs manager --host HOST ...  any of these on another computer, over SSH
 
 Each manager's folder is ~/.local/share/ccs-managers/NAME, or in managers_dir if
 ~/.config/ccs/config.toml has one.
@@ -500,6 +501,31 @@ func (m manager) allowCmd(args []string) error {
 	return err
 }
 
+// shellQuote is for a login shell that may be bash or fish: they differ in what
+// a backslash between quotes means, so it goes outside.
+func shellQuote(s string) string {
+	return "'" + strings.NewReplacer("'", `'\''`, `\`, `'\\'`).Replace(s) + "'"
+}
+
+// onHost runs `ccs manager` there, and ends ccs with its exit code.
+func onHost(host string, args []string) error {
+	line := "~/.local/bin/ccs manager"
+	for _, a := range args {
+		line += " " + shellQuote(a)
+	}
+	ssh := []string{"-T"}
+	if isTTY(os.Stdin) && isTTY(os.Stdout) {
+		ssh[0] = "-t"
+	}
+	c := exec.Command("ssh", append(ssh, "--", host, line)...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err := c.Run()
+	if e := (*exec.ExitError)(nil); errors.As(err, &e) {
+		os.Exit(e.ExitCode()) // it has said why
+	}
+	return err
+}
+
 // exec runs a command in the running manager, and ends ccs with its exit code.
 func (m manager) exec(command ...string) error {
 	if unitState(m.container()) != "active" {
@@ -534,6 +560,15 @@ func managerCmd(args []string) error {
 	if len(args) == 0 || slices.Contains([]string{"help", "-h", "--help"}, args[0]) {
 		fmt.Print(managerUsage)
 		return nil
+	}
+	if host, ok := strings.CutPrefix(args[0], "--host="); ok {
+		args = append([]string{"--host", host}, args[1:]...)
+	}
+	if args[0] == "--host" {
+		if len(args) < 3 {
+			return errors.New("usage: ccs manager --host HOST COMMAND...")
+		}
+		return onHost(args[1], args[2:])
 	}
 	switch args[0] {
 	case "list":
